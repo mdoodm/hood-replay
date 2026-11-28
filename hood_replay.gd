@@ -154,7 +154,14 @@ var _rec_cam := Transform3D.IDENTITY
 var _max_rec := MAX_REC_DEFAULT   # auto-stop limit in seconds (adjustable, saved in CFG_PATH)
 var _rec_layer: CanvasLayer
 var _no_player_t := 0.0
-var _vhs_on := false              # VHS filter during replay (off by default)
+var _vhs_mode := 0                # VHS filter: 0 off, 1 while recording / replaying, 2 always
+var _vhs_skip := false            # V in a replay turns the filter off for that replay
+var _play_badge := true           # PLAY / PAUSE badge during replay
+var _play_layer: CanvasLayer
+var _play_icon_play: Control
+var _play_icon_pause: Control
+var _play_text: Label
+var _play_btn: Button
 var _vhs_layer: CanvasLayer
 var _vhs_btn: Button
 var _rec_dot: Label
@@ -173,7 +180,7 @@ Home / End  start / end    [ / ]  slower / faster
 4  orbit (mouse, wheel)   5  first person   T  next target
 Shift + arrows / PgUp PgDn  move gun cam
 Ctrl + arrows / PgUp PgDn   rotate / roll gun cam
-F10 print offsets   F11 reset   H timeline bar   V / F2 VHS filter
+F10 print offsets   F11 reset   H timeline bar   V filter   P play icon   F2 filter mode
 Esc / F7  exit replay"""
 
 
@@ -261,8 +268,8 @@ func _input(event: InputEvent) -> void:
 					_save_current("")
 				return
 			KEY_F2:
-				_set_vhs(not _vhs_on)
-				_notify("VHS filter " + ("on" if _vhs_on else "off"))
+				_set_vhs_mode((_vhs_mode + 1) % 3)
+				_notify("VHS filter: " + VHS_NAMES[_vhs_mode])
 				return
 			KEY_F6:
 				_toggle_record()
@@ -331,7 +338,10 @@ func _replay_key(event: InputEventKey) -> void:
 			if _help != null:
 				_help.visible = not _help.visible
 		KEY_V:
-			_set_vhs(not _vhs_on)
+			_vhs_skip = not _vhs_skip
+			_notify("VHS filter " + ("off" if _vhs_skip else "on") + " for this replay")
+		KEY_P:
+			_set_play_badge(not _play_badge)
 		KEY_H:
 			if _layer != null:
 				_layer.visible = not _layer.visible
@@ -365,7 +375,8 @@ func _load_settings() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(CFG_PATH) == OK:
 		_max_rec = clampf(float(cf.get_value("replay", "max_record_seconds", MAX_REC_DEFAULT)), MAX_REC_MIN, MAX_REC_MAX)
-		_vhs_on = bool(cf.get_value("replay", "vhs_filter", false))
+		_vhs_mode = clampi(int(cf.get_value("replay", "vhs_mode", 2 if bool(cf.get_value("replay", "vhs_filter", false)) else 0)), 0, 2)
+		_play_badge = bool(cf.get_value("replay", "playback_badge", true))
 
 
 func _save_setting(key: String, v: Variant) -> void:
@@ -375,16 +386,97 @@ func _save_setting(key: String, v: Variant) -> void:
 	cf.save(CFG_PATH)
 
 
-func _set_vhs(on: bool) -> void:
-	_vhs_on = on
-	_save_setting("vhs_filter", on)
+const VHS_NAMES := ["off", "while recording and replaying", "always (gameplay too)"]
+
+
+func _set_vhs_mode(m: int) -> void:
+	_vhs_mode = m
+	_save_setting("vhs_mode", m)
 	_sync_setting_buttons()
 	_apply_vhs()
 
 
+func _set_play_badge(on: bool) -> void:
+	_play_badge = on
+	_save_setting("playback_badge", on)
+	_sync_setting_buttons()
+	if _state == S.REPLAY:
+		_build_play_badge()
+
+
 func _sync_setting_buttons() -> void:
 	if _vhs_btn != null and is_instance_valid(_vhs_btn):
-		_vhs_btn.text = "  VHS FILTER: " + ("ON" if _vhs_on else "OFF") + "  "
+		_vhs_btn.text = "  VHS FILTER: " + ["OFF", "RECORDING / REPLAY", "ALWAYS"][_vhs_mode] + "  "
+	if _play_btn != null and is_instance_valid(_play_btn):
+		_play_btn.text = "  PLAYBACK ICON: " + ("ON" if _play_badge else "OFF") + "  "
+
+
+func _vhs_wanted() -> bool:
+	match _vhs_mode:
+		2:
+			return true
+		1:
+			return _state == S.RECORDING or (_state == S.REPLAY and not _vhs_skip)
+	return false
+
+
+func _build_play_badge() -> void:
+	if _play_layer != null and is_instance_valid(_play_layer):
+		_play_layer.queue_free()
+	_play_layer = null
+	if not _play_badge or _state != S.REPLAY:
+		return
+	_play_layer = CanvasLayer.new()
+	_play_layer.name = "ReplayPlayBadge"
+	_play_layer.layer = 160
+	_play_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_play_layer)
+	var box := HBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	box.offset_right = -28
+	box.offset_top = 22
+	box.add_theme_constant_override(&"separation", 12)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_play_layer.add_child(box)
+	var icon := Control.new()
+	icon.custom_minimum_size = Vector2(30, 34)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(icon)
+	_play_icon_play = Control.new()
+	icon.add_child(_play_icon_play)
+	for sh in [[Color(1.0, 0.0, 0.1, 0.55), Vector2(3, 0)], [Color(0.95, 0.95, 0.95), Vector2.ZERO]]:
+		var tri := Polygon2D.new()
+		tri.polygon = PackedVector2Array([Vector2(2, 4), Vector2(2, 30), Vector2(28, 17)])
+		tri.color = sh[0]
+		tri.position = sh[1]
+		_play_icon_play.add_child(tri)
+	_play_icon_pause = Control.new()
+	icon.add_child(_play_icon_pause)
+	for sh in [[Color(1.0, 0.0, 0.1, 0.55), 3.0], [Color(0.95, 0.95, 0.95), 0.0]]:
+		for x in [4.0, 17.0]:
+			var bar := ColorRect.new()
+			bar.color = sh[0]
+			bar.position = Vector2(x + float(sh[1]), 4)
+			bar.size = Vector2(9, 26)
+			_play_icon_pause.add_child(bar)
+	_play_text = _rec_badge("PLAY", 26, Color(0.95, 0.95, 0.95))
+	_play_text.custom_minimum_size = Vector2(330, 0)
+	box.add_child(_play_text)
+	_update_play_badge()
+
+
+func _update_play_badge() -> void:
+	if _play_layer == null or not is_instance_valid(_play_layer):
+		return
+	var dur := _duration()
+	var blink_off := (not _playing) and int(Time.get_ticks_msec() / 500) % 2 == 1
+	_play_icon_play.visible = _playing
+	_play_icon_pause.visible = not _playing and not blink_off
+	var word := "PLAY" if _playing else "PAUSE"
+	if _playing and absf(_speed - 1.0) > 0.01:
+		word += " " + str(_speed) + "x"
+	_play_text.text = "%s [%s/%s]" % [word, _fmt_time2(_t), _fmt_time2(dur)]
 
 
 const VHS_SHADER := """shader_type canvas_item;
@@ -420,7 +512,7 @@ void fragment() {
 func _apply_vhs() -> void:
 	# The filter covers the whole game screen (gameplay and replay alike).
 	var have := _vhs_layer != null and is_instance_valid(_vhs_layer)
-	if not _vhs_on:
+	if not _vhs_wanted():
 		if have:
 			_vhs_layer.queue_free()
 		_vhs_layer = null
@@ -546,6 +638,8 @@ func _toggle_record() -> void:
 
 func _process(delta: float) -> void:
 	_update_rec_hud()
+	if _vhs_wanted() != (_vhs_layer != null and is_instance_valid(_vhs_layer)):
+		_apply_vhs()
 	if _state == S.RECORDING:
 		_scan_step()
 		_poll_pooled()
@@ -1213,7 +1307,9 @@ func _start_replay() -> void:
 	get_tree().paused = true
 	_hide_hud()
 	_build_overlay()
+	_vhs_skip = false
 	_apply_vhs()
+	_build_play_badge()
 	_refresh_body_and_item()
 	if _live.has(_target_id):
 		_live[_target_id]["vis"] = true  # own character is normally hidden in first person
@@ -1395,6 +1491,9 @@ func _stop_replay() -> void:
 	_wheels_live.clear()
 	_wheel_nodes.clear()
 	_restore_doors()
+	if _play_layer != null and is_instance_valid(_play_layer):
+		_play_layer.queue_free()
+	_play_layer = null
 	for id in _standins:
 		var sn = _standins[id]
 		if is_instance_valid(sn):
@@ -1707,6 +1806,7 @@ func _replay_process(delta: float) -> void:
 		if _t >= _duration():
 			_playing = false
 	_apply_time(_t)
+	_update_play_badge()
 	_replay_events(float(_frames[0]["t"]) + _t)
 	_hud_t += delta
 	if _hud_t > 1.0:
@@ -2887,9 +2987,11 @@ func _build_browser() -> void:
 
 	var fx := HBoxContainer.new()
 	fx.add_theme_constant_override(&"separation", 8)
-	_vhs_btn = _br_button("", func() -> void: _set_vhs(not _vhs_on))
+	_vhs_btn = _br_button("", func() -> void: _set_vhs_mode((_vhs_mode + 1) % 3))
+	_play_btn = _br_button("", func() -> void: _set_play_badge(not _play_badge))
 	fx.add_child(_vhs_btn)
-	fx.add_child(_br_label("VHS filter covers the whole screen. F2 toggles it any time.", 12, 0.5))
+	fx.add_child(_play_btn)
+	fx.add_child(_br_label("F2 cycles the filter; P toggles the icon in a replay", 12, 0.5))
 	box.add_child(fx)
 	_sync_setting_buttons()
 

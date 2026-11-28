@@ -73,7 +73,8 @@ they were. Rain follows your real position.
 - **Every recording is saved automatically** when it ends (F6 to stop, or when you press F7 or start a new recording). **F5** also saves the current buffer on demand.
   You can do this while recording or after you stop.
 - **Auto-stop:** a recording stops and saves itself after 5:00 by default, in case you forget it. Change the limit (1:00 to 30:00) in Esc, Replays. It is stored in `user://hood_replay.cfg`. A red blinking **REC [time/limit]** badge shows in the top right while recording.
-- **VHS filter:** optional full-screen effect (scanlines, colour smear, noise, tracking glitch) over the game. Off by default. Toggle it with **F2** at any time (gameplay or replay), or in Esc, Replays.
+- **VHS filter:** a full-screen effect (scanlines, colour smear, noise, tracking glitch). Three modes, cycled with **F2** or in Esc, Replays: **off** (default), **recording / replay** (on while you record and while a replay plays) and **always** (gameplay too). **V** turns it off for the current replay.
+- **Playback badge:** during a replay, a play or pause icon with `PLAY [time/total]` (and the speed when it isn't 1x) shows in the top right. Turn it off with **P** or in Esc, Replays.
 - World doors (apartment, shop, garage) now open and close during replays.
 - **Esc menu, Replays tile**: opens the replay browser. It lists saved replays (name,
   date, length) and has these controls:
