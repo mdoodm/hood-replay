@@ -600,6 +600,40 @@ func _scan_step() -> void:
 			_scan_stack.append(c)
 
 
+func _worn_plain(n: Node) -> Array:
+	# Worn clothing / armour pieces as plain data (scene paths instead of PackedScenes).
+	var out: Array = []
+	var wp: Variant = n.get("_worn_pieces")
+	if wp is Array:
+		for piece in wp:
+			if not (piece is Dictionary):
+				continue
+			var sc: Variant = piece.get("scene")
+			var path := String((sc as Resource).resource_path) if sc is Resource else ""
+			if path == "":
+				continue
+			out.append({"slot": String(piece.get("slot", "")), "bone": String(piece.get("bone", "")),
+				"scene": path, "tint": piece.get("tint", Color.WHITE), "grey": bool(piece.get("grey", false))})
+	return out
+
+
+func _worn_pieces_from(worn: Array) -> Array:
+	var pieces: Array = []
+	for w in worn:
+		if not (w is Dictionary):
+			continue
+		var path := String(w.get("scene", ""))
+		if path == "" or not ResourceLoader.exists(path):
+			continue
+		var scn := load(path) as PackedScene
+		if scn == null:
+			continue
+		pieces.append({"slot": StringName(String(w.get("slot", ""))), "scene": scn,
+			"bone": StringName(String(w.get("bone", ""))), "tint": w.get("tint", Color.WHITE),
+			"grey": bool(w.get("grey", false))})
+	return pieces
+
+
 func _is_swing_door(n: Node) -> bool:
 	var s = n.get_script()
 	return s != null and String(s.resource_path).ends_with("/swing_door.gd")
@@ -706,7 +740,10 @@ func _capture() -> void:
 			var mp := String(n.get("_installed_path")) if n.get("_installed_path") != null else ""
 			var look: Variant = n.get("_look")
 			_meta[nid] = {"kind": "c", "model": mp, "scale": (n as Node3D).scale,
-				"look": _plain(look) if look is Dictionary else {}}
+				"look": _plain(look) if look is Dictionary else {},
+				"worn": _worn_plain(n)}
+		elif (_meta[nid].get("worn", []) as Array).is_empty():
+			_meta[nid]["worn"] = _worn_plain(n)   # clothes may be put on after the first sighting
 		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key_for(n, player)]
 	var pcam := player.get("camera") as Camera3D
 	if pcam != null:
@@ -1570,6 +1607,11 @@ func _make_standins(ids: Dictionary, world: Node) -> void:
 			ch.call_deferred("set_look", look)   # again once the model has finished installing
 		elif made < 3:
 			print(TAG, "stand-in without a saved look: model=", mp)
+		var worn: Variant = meta.get("worn")
+		if worn is Array and not (worn as Array).is_empty() and ch.has_method("set_worn_pieces"):
+			var pieces := _worn_pieces_from(worn)
+			ch.call("set_worn_pieces", pieces)
+			ch.call_deferred("set_worn_pieces", pieces)
 		var tree := ch.get_node_or_null(^"AnimTree")
 		if tree != null:
 			tree.set("active", false)
