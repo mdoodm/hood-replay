@@ -173,7 +173,7 @@ Home / End  start / end    [ / ]  slower / faster
 4  orbit (mouse, wheel)   5  first person   T  next target
 Shift + arrows / PgUp PgDn  move gun cam
 Ctrl + arrows / PgUp PgDn   rotate / roll gun cam
-F10 print offsets   F11 reset   H timeline bar   V VHS filter
+F10 print offsets   F11 reset   H timeline bar   V / F2 VHS filter
 Esc / F7  exit replay"""
 
 
@@ -182,6 +182,7 @@ func _ready() -> void:
 	process_priority = 1000  # run after the game's own _process so we read final poses
 	get_tree().node_added.connect(_on_node_added)
 	_load_settings()
+	_apply_vhs.call_deferred()
 	print(TAG, "loaded v", VERSION, ". F6 record, F7 replay, F5 save replay, Esc menu -> Replays")
 
 
@@ -258,6 +259,10 @@ func _input(event: InputEvent) -> void:
 			KEY_F5:
 				if _state != S.REPLAY:
 					_save_current("")
+				return
+			KEY_F2:
+				_set_vhs(not _vhs_on)
+				_notify("VHS filter " + ("on" if _vhs_on else "off"))
 				return
 			KEY_F6:
 				_toggle_record()
@@ -374,8 +379,7 @@ func _set_vhs(on: bool) -> void:
 	_vhs_on = on
 	_save_setting("vhs_filter", on)
 	_sync_setting_buttons()
-	if _state == S.REPLAY:
-		_apply_vhs()
+	_apply_vhs()
 
 
 func _sync_setting_buttons() -> void:
@@ -414,10 +418,14 @@ void fragment() {
 
 
 func _apply_vhs() -> void:
-	if _vhs_layer != null and is_instance_valid(_vhs_layer):
-		_vhs_layer.queue_free()
-	_vhs_layer = null
-	if not _vhs_on or _state != S.REPLAY:
+	# The filter covers the whole game screen (gameplay and replay alike).
+	var have := _vhs_layer != null and is_instance_valid(_vhs_layer)
+	if not _vhs_on:
+		if have:
+			_vhs_layer.queue_free()
+		_vhs_layer = null
+		return
+	if have:
 		return
 	_vhs_layer = CanvasLayer.new()
 	_vhs_layer.name = "ReplayVhs"
@@ -1387,9 +1395,6 @@ func _stop_replay() -> void:
 	_wheels_live.clear()
 	_wheel_nodes.clear()
 	_restore_doors()
-	if _vhs_layer != null and is_instance_valid(_vhs_layer):
-		_vhs_layer.queue_free()
-	_vhs_layer = null
 	for id in _standins:
 		var sn = _standins[id]
 		if is_instance_valid(sn):
@@ -2045,7 +2050,7 @@ func _free_fly(delta: float) -> void:
 func _hide_hud() -> void:
 	_hud_saved.clear()
 	for n in get_tree().root.find_children("*", "CanvasLayer", true, false):
-		if n == _layer:
+		if n == _layer or n == _vhs_layer:
 			continue
 		_hud_saved[n] = n.visible
 		n.visible = false
@@ -2884,7 +2889,7 @@ func _build_browser() -> void:
 	fx.add_theme_constant_override(&"separation", 8)
 	_vhs_btn = _br_button("", func() -> void: _set_vhs(not _vhs_on))
 	fx.add_child(_vhs_btn)
-	fx.add_child(_br_label("VHS filter applies while a replay plays (V toggles it live).", 12, 0.5))
+	fx.add_child(_br_label("VHS filter covers the whole screen. F2 toggles it any time.", 12, 0.5))
 	box.add_child(fx)
 	_sync_setting_buttons()
 
