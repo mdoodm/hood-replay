@@ -19,9 +19,20 @@ extends Node
 ##   H    show / hide the timeline bar
 ##
 ## Recorded: the player and nearby NPC characters (global transform + every bone pose)
-## and nearby RigidBody3D/vehicles (transform). Not recorded: effects, bullets, sounds.
+## and nearby RigidBody3D/vehicles (transform), plus shot effects.
+##
+## Saved replays (beta):
+##   F5   save the current recording to <game folder>/replays (auto name)
+##   Esc menu -> "Replays" tile: browser to play / rename / delete saved replays.
+## A loaded replay can't drive the original nodes (they belong to another session),
+## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
+const VERSION := "1.1.0-beta1"
+const SAVE_FORMAT := 1
+const SAVE_EXT := "hreplay"
+const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
+const CHAR_SCENE := "res://scenes/characters/base_character.tscn"
 const KEEP_SECONDS := 60.0
 const HZ := 30.0
 const MAX_CHARS := 12
@@ -50,8 +61,39 @@ var _cand_veh: Array = []
 var _wheel_cache: Dictionary = {}   # vehicle id -> Array of VehicleWheel3D
 var _wheels_live: Dictionary = {}   # wheel id -> local Transform3D before replay
 var _skel_cache: Dictionary = {}
-var _meta: Dictionary = {}      # id -> {model, scale} for building stand-ins
-var _standins: Dictionary = {}  # id -> stand-in CharacterVisual for freed nodes
+var _meta: Dictionary = {}      # id -> {model, scale, look} (chars) / {kind, scene, paint} (bodies)
+var _standins: Dictionary = {}  # id -> stand-in / proxy node for freed nodes and loaded replays
+var _wmeta: Dictionary = {}     # wheel/panel id -> [vehicle id, path relative to the vehicle]
+var _held_meta: Dictionary = {} # held key -> {item: item id}
+var _rec_player_id := 0         # recorded id of the local player's character
+var _loaded := false            # the buffer being replayed came from a file
+var _loaded_name := ""
+var _stash: Dictionary = {}     # the live recording, parked while a loaded replay plays
+var _wheel_nodes: Dictionary = {}  # wheel id -> node driven during this replay
+var _own_hidden: Array = []     # [node, visible] of the live player, hidden for loaded replays
+
+# world culling during replay (see _world_begin)
+var _pv: Script
+var _pv_focus_id := 0
+var _cull_queue: Array = []
+var _cull_t := 0.0
+var _cull_cars: Dictionary = {}  # vehicle -> body shown before the replay
+var _cull_npcs: Dictionary = {}
+var _cull_ints: Dictionary = {}
+var _driven: Dictionary = {}     # instance ids the replay drives (and their ancestors)
+
+# saved replays / browser
+var _replay_dir := ""
+var _br_layer: CanvasLayer
+var _br_list: VBoxContainer
+var _br_status: Label
+var _br_pause: Control           # pause window hidden while the browser is up
+var _pause_win_id := 0
+var _pause_tile: Control
+var _pause_ref: Control
+var _pause_poll := 0.0
+var _pause_failed := false
+var _saving := false
 
 # shot effects (tracers, sounds, flashes, sparks, blood)
 var _events: Array = []         # {t, kind, ...}
@@ -117,7 +159,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	process_priority = 1000  # run after the game's own _process so we read final poses
 	get_tree().node_added.connect(_on_node_added)
-	print(TAG, "loaded. F6 record, F7 replay")
+	print(TAG, "loaded v", VERSION, ". F6 record, F7 replay, F5 save replay, Esc menu -> Replays")
 
 
 # ------------------------------------------------------------------ shot effect recording
@@ -181,8 +223,19 @@ func _poll_pooled() -> void:
 # ------------------------------------------------------------------ input
 
 func _input(event: InputEvent) -> void:
+	if _browser_open():
+		# The browser sits on top of the pause menu: Esc closes the browser only.
+		if event is InputEventKey and event.pressed and not event.echo \
+				and event.keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			_close_browser(true)
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
+			KEY_F5:
+				if _state != S.REPLAY:
+					_save_current("")
+				return
 			KEY_F6:
 				_toggle_record()
 				return
@@ -280,6 +333,8 @@ func _toggle_record() -> void:
 		return
 	_frames.clear()
 	_meta.clear()
+	_wmeta.clear()
+	_rec_player_id = 0
 	_events.clear()
 	_prev_state.clear()
 	_scan_stack.clear()
@@ -305,6 +360,8 @@ func _process(delta: float) -> void:
 			_capture()
 	elif _state == S.REPLAY:
 		_replay_process(delta)
+	if _state != S.REPLAY:
+		_pause_menu_poll(delta)
 
 
 func _scan_step() -> void:
@@ -411,9 +468,12 @@ func _capture() -> void:
 	var origin: Vector3 = (player as Node3D).global_position
 	var chars := _nearest(_cand_chars, origin, CHAR_RADIUS, MAX_CHARS)
 	var own = player.get("character")
-	if own != null and is_instance_valid(own) and not chars.has(own):
-		chars.push_front(own)
-	var frame := {"t": _clock, "c": {}, "b": {}}
+	if own != null and is_instance_valid(own):
+		_rec_player_id = (own as Object).get_instance_id()
+		if not chars.has(own):
+			chars.push_front(own)
+	# "o": where the player was (the streaming / culling viewpoint for a loaded replay)
+	var frame := {"t": _clock, "c": {}, "b": {}, "o": origin}
 	for n in chars:
 		var sk := _skeleton_of(n)
 		var bones := PackedFloat32Array()
@@ -434,7 +494,9 @@ func _capture() -> void:
 			# Kept even after the node is freed (dead NPCs are freed ~60 s later),
 			# so a stand-in character can be built for the replay.
 			var mp := String(n.get("_installed_path")) if n.get("_installed_path") != null else ""
-			_meta[nid] = {"model": mp, "scale": (n as Node3D).scale}
+			var look: Variant = n.get("_look")
+			_meta[nid] = {"kind": "c", "model": mp, "scale": (n as Node3D).scale,
+				"look": _plain(look) if look is Dictionary else {}}
 		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key(n)]
 	var pcam := player.get("camera") as Camera3D
 	if pcam != null:
@@ -444,15 +506,25 @@ func _capture() -> void:
 			_refresh_fp_nodes(pcam)
 		frame["fp"] = _capture_fp()  # first-person arms / weapon animation
 	for n in _nearest(_cand_bodies, origin, BODY_RADIUS, MAX_BODIES):
-		frame["b"][n.get_instance_id()] = (n as Node3D).global_transform
+		var bid: int = n.get_instance_id()
+		frame["b"][bid] = (n as Node3D).global_transform
+		if not _meta.has(bid):
+			_meta[bid] = {"kind": "b", "scene": String((n as Node).scene_file_path)}
 	var wheels := {}
 	for v in _nearest(_cand_veh, origin, VEH_RADIUS, MAX_VEH):
 		var vid: int = v.get_instance_id()
 		frame["b"][vid] = (v as Node3D).global_transform
+		if not _meta.has(vid):
+			var paint: Variant = v.get("paint_path")
+			_meta[vid] = {"kind": "v", "scene": String((v as Node).scene_file_path),
+				"paint": String(paint) if paint != null else ""}
 		var wl = _wheel_cache.get(vid)
 		if wl == null:
 			wl = _vehicle_parts(v)
 			_wheel_cache[vid] = wl
+			for wn in wl:
+				if is_instance_valid(wn):
+					_wmeta[(wn as Object).get_instance_id()] = [vid, String((v as Node).get_path_to(wn))]
 		for w in wl:
 			if is_instance_valid(w):
 				wheels[w.get_instance_id()] = (w as Node3D).transform  # steering, spin, suspension
@@ -497,6 +569,10 @@ func _held_key(n: Node) -> String:
 	var key := str(mid)
 	if not _held_items.has(key):
 		_held_items[key] = child.duplicate()   # never added to the tree until replay
+	if not _held_meta.has(key):
+		# The game's item id, so a proxy character (loaded replay) can hold it via set_held_item.
+		var hid: Variant = n.get("_held_id")
+		_held_meta[key] = {"item": String(hid) if hid != null else ""}
 	_held_last[nid] = [cid, key]
 	return key
 
@@ -511,6 +587,11 @@ func _apply_held(n: Node, id, key: String) -> void:
 	if ha == null or not is_instance_valid(ha):
 		return
 	_held_cur[id] = key
+	if _standins.has(id) and not _held_items.has(key) and n.has_method("set_held_item"):
+		# Proxy (loaded replay): no copied model, let the character build the item itself.
+		var item := String((_held_meta.get(key, {}) as Dictionary).get("item", "")) if key != "" else ""
+		n.call("set_held_item", StringName(item))
+		return
 	if not _held_saved.has(id):
 		var saved: Array = []
 		for c in (ha as Node).get_children():
@@ -559,6 +640,7 @@ func _clear_held_cache() -> void:
 			_held_items[k].queue_free()
 	_held_items.clear()
 	_held_last.clear()
+	_held_meta.clear()
 
 
 const FP_ROOTS := ["ArmsView", "PistolView", "ShotgunView", "RifleView", "Hand", "Phone"]
@@ -717,7 +799,8 @@ func _start_replay() -> void:
 		for id in f["b"]:
 			ids[id] = "b"
 	for id in ids:
-		if not is_instance_id_valid(id):
+		# Ids in a loaded replay belong to another session: never resolve them to live nodes.
+		if _loaded or not is_instance_id_valid(id):
 			continue
 		var n := instance_from_id(id) as Node3D
 		if n == null:
@@ -774,14 +857,6 @@ func _start_replay() -> void:
 		st["vr"] = vr
 		_live[id] = st
 
-	_wheels_live.clear()
-	for f in _frames:
-		for wid in f.get("w", {}):
-			if not _wheels_live.has(wid) and is_instance_id_valid(wid):
-				var wn := instance_from_id(wid) as Node3D
-				if wn != null:
-					_wheels_live[wid] = wn.transform
-
 	var n_c := 0
 	var n_c_live := 0
 	var n_b := 0
@@ -828,9 +903,13 @@ func _start_replay() -> void:
 	(vp if vp != null else self).add_child(_cam)
 	_cam.make_current()
 	_make_standins(ids, vp if vp != null else self)
+	_bind_wheels()
+	if _loaded:
+		_resolve_loaded_fp()
+	_start_cam_at_recording()
 
 	var own = _player.get("character")
-	_target_id = own.get_instance_id() if own != null else 0
+	_target_id = _rec_player_id if _rec_player_id != 0 else (own.get_instance_id() if own != null else 0)
 	_t = 0.0
 	_playing = true
 	_speed = 1.0
@@ -842,7 +921,86 @@ func _start_replay() -> void:
 	_refresh_body_and_item()
 	if _live.has(_target_id):
 		_live[_target_id]["vis"] = true  # own character is normally hidden in first person
-	print(TAG, "replay start: ", snappedf(_duration(), 0.1), " s. 1 free, 2/3 gun cam, 4 orbit, F7 exit")
+	_world_begin()
+	print(TAG, "replay start", (" (saved: " + _loaded_name + ")") if _loaded else "", ": ",
+		snappedf(_duration(), 0.1), " s. 1 free, 2/3 gun cam, 4 orbit, F7 exit")
+
+
+func _bind_wheels() -> void:
+	# Wheels / door panels: live nodes (live replay, their vehicle still exists) or the
+	# same relative path inside a proxy vehicle (vehicle freed, or loaded replay).
+	_wheels_live.clear()
+	_wheel_nodes.clear()
+	for f in _frames:
+		for wid in f.get("w", {}):
+			if _wheel_nodes.has(wid):
+				continue
+			var wn: Node3D = null
+			var wm: Variant = _wmeta.get(wid)
+			if wm is Array and (wm as Array).size() >= 2 and _standins.has(wm[0]):
+				var host = _standins[wm[0]]
+				if is_instance_valid(host):
+					wn = (host as Node).get_node_or_null(NodePath(String(wm[1]))) as Node3D
+			elif not _loaded and is_instance_id_valid(wid):
+				wn = instance_from_id(wid) as Node3D
+				if wn != null:
+					_wheels_live[wid] = wn.transform
+			if wn != null:
+				_wheel_nodes[wid] = wn
+
+
+func _start_cam_at_recording() -> void:
+	# A loaded replay (or a live one after the player moved far away) starts the free
+	# camera at the recorded first-person view instead of where the player is now.
+	var f0: Dictionary = _frames[0]
+	var o: Variant = f0.get("o")
+	var far: bool = o is Vector3 and _free_pos.distance_to(o) > 40.0
+	if not (_loaded or far):
+		return
+	var cam: Variant = f0.get("cam")
+	var xf: Transform3D
+	if cam is Array and (cam as Array).size() > 0 and cam[0] is Transform3D:
+		xf = cam[0]
+	elif o is Vector3:
+		xf = Transform3D(Basis.IDENTITY, (o as Vector3) + Vector3(0, 2.0, 4.0))
+	else:
+		return
+	_free_pos = xf.origin
+	var e := xf.basis.get_euler(EULER_ORDER_YXZ)
+	_yaw = e.y
+	_pitch = e.x
+	_cam.global_transform = Transform3D(Basis.from_euler(Vector3(_pitch, _yaw, 0), EULER_ORDER_YXZ), _free_pos)
+
+
+func _resolve_loaded_fp() -> void:
+	# Saved first-person data holds node paths relative to the player camera: point them
+	# at the current player's own first-person rig.
+	if _real_cam == null:
+		for f in _frames:
+			(f as Dictionary).erase("fp")
+		return
+	var cache: Dictionary = {}
+	for f in _frames:
+		var fp: Variant = (f as Dictionary).get("fp")
+		if not (fp is Array) or (fp as Array).size() < 5:
+			(f as Dictionary).erase("fp")
+			continue
+		var fa: Array = fp
+		if not (fa[0] is PackedStringArray):
+			continue
+		var paths: PackedStringArray = fa[0]
+		var spaths: PackedStringArray = fa[3] if fa[3] is PackedStringArray else PackedStringArray()
+		var key := hash([paths, spaths])
+		if not cache.has(key):
+			var nodes: Array = []
+			for p in paths:
+				nodes.append(_real_cam.get_node_or_null(NodePath(p)) if p != "" else null)
+			var skels: Array = []
+			for p in spaths:
+				skels.append(_real_cam.get_node_or_null(NodePath(p)) as Skeleton3D if p != "" else null)
+			cache[key] = [nodes, skels]
+		var res: Array = cache[key]
+		f["fp"] = [res[0], fa[1], fa[2], res[1], fa[4]]
 
 
 func _stop_replay() -> void:
@@ -894,10 +1052,20 @@ func _stop_replay() -> void:
 			if wr != null:
 				wr.transform = _wheels_live[wid]
 	_wheels_live.clear()
+	_wheel_nodes.clear()
 	for id in _standins:
-		if is_instance_valid(_standins[id]):
-			_standins[id].queue_free()
+		var sn = _standins[id]
+		if is_instance_valid(sn):
+			# out of the tree now, before the game unpauses
+			if (sn as Node).get_parent() != null:
+				(sn as Node).get_parent().remove_child(sn)
+			(sn as Node).queue_free()
 	_standins.clear()
+	for i in range(_own_hidden.size() - 1, -1, -1):   # reverse: the same node may be listed twice
+		var pair: Array = _own_hidden[i]
+		if is_instance_valid(pair[0]):
+			(pair[0] as Node3D).visible = pair[1]
+	_own_hidden.clear()
 	_live.clear()
 	_clear_fx()
 	_ev_last = -1.0
@@ -919,6 +1087,9 @@ func _stop_replay() -> void:
 		_real_cam.make_current()
 	if _player != null and is_instance_valid(_player) and _player.has_method("_apply_view_mode"):
 		_player.call("_apply_view_mode")
+	_world_end()
+	if _loaded:
+		_unstash()
 	get_tree().paused = false
 	_mount = null
 	print(TAG, "replay stopped")
@@ -1057,7 +1228,7 @@ func _node_for(id) -> Node3D:
 	if _standins.has(id):
 		var s = _standins[id]
 		return s as Node3D if is_instance_valid(s) else null
-	if is_instance_id_valid(id):
+	if not _loaded and is_instance_id_valid(id):
 		return instance_from_id(id) as Node3D
 	return null
 
@@ -1065,14 +1236,26 @@ func _node_for(id) -> Node3D:
 func _make_standins(ids: Dictionary, world: Node) -> void:
 	# Characters that were freed since they were recorded (dead NPCs are removed
 	# ~60 s after dying) get a stand-in built from the saved model path.
-	var scene := load("res://scenes/characters/base_character.tscn") as PackedScene
-	if scene == null:
-		return
+	# Loaded replays get a proxy for every recorded character / vehicle / prop.
+	var scene := load(CHAR_SCENE) as PackedScene if ResourceLoader.exists(CHAR_SCENE) else null
 	var made := 0
+	var made_b := 0
+	var missed := 0
 	for id in ids:
-		if ids[id] != "c" or _live.has(id):
+		if _live.has(id):
 			continue
 		var meta: Dictionary = _meta.get(id, {})
+		if ids[id] != "c":
+			var px := _make_body_proxy(meta, world)
+			if px == null:
+				missed += 1
+				continue
+			_standins[id] = px
+			_live[id] = {"xf": px.global_transform, "vis": true, "kind": "b", "standin": true}
+			made_b += 1
+			continue
+		if scene == null:
+			continue
 		var ch := scene.instantiate() as Node3D
 		if ch == null:
 			continue
@@ -1081,18 +1264,80 @@ func _make_standins(ids: Dictionary, world: Node) -> void:
 			ch.set("model_scene", load(mp))
 		world.add_child(ch)
 		ch.scale = meta.get("scale", Vector3.ONE)
+		var look: Variant = meta.get("look")
+		if look is Dictionary and not (look as Dictionary).is_empty() and ch.has_method("set_look"):
+			ch.call("set_look", look)
 		var tree := ch.get_node_or_null(^"AnimTree")
 		if tree != null:
 			tree.set("active", false)
 		_standins[id] = ch
 		_live[id] = {"xf": ch.global_transform, "vis": true, "kind": "c", "standin": true}
 		made += 1
-	print(TAG, "stand-ins built for freed characters: ", made)
+	print(TAG, "stand-ins built: characters ", made, ", vehicles/props ", made_b,
+		(", not rebuildable " + str(missed)) if missed > 0 else "")
+
+
+func _make_body_proxy(meta: Dictionary, world: Node) -> Node3D:
+	# A look-alike of a recorded vehicle / prop from its scene. Its game logic is kept
+	# inert: no processing, no physics, no collision, no game groups, no net sync.
+	var sp := String(meta.get("scene", ""))
+	if sp == "" or not ResourceLoader.exists(sp):
+		return null
+	var ps := load(sp) as PackedScene
+	if ps == null:
+		return null
+	var n := ps.instantiate() as Node3D
+	if n == null:
+		return null
+	n.name = "ReplayProxy"
+	n.process_mode = Node.PROCESS_MODE_DISABLED
+	for c in n.find_children("*", "MultiplayerSynchronizer", true, false):
+		c.get_parent().remove_child(c)
+		c.free()
+	if n is RigidBody3D:
+		(n as RigidBody3D).freeze = true
+	var paint := String(meta.get("paint", ""))
+	if paint != "" and "paint_path" in n:
+		n.set("paint_path", paint)
+	world.add_child(n)
+	for g in n.get_groups():
+		n.remove_from_group(g)
+	n.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	var colls: Array = n.find_children("*", "CollisionObject3D", true, false)
+	if n is CollisionObject3D:
+		colls.append(n)
+	for c in colls:
+		(c as CollisionObject3D).collision_layer = 0
+		(c as CollisionObject3D).collision_mask = 0
+	if n is RigidBody3D:
+		(n as RigidBody3D).freeze = true
+	# Vehicles hide their model / wheels by distance: show them for good.
+	var vm: Variant = n.get("_model")
+	if vm is Node3D and is_instance_valid(vm):
+		(vm as Node3D).visible = true
+	for w in n.find_children("*", "VehicleWheel3D", true, false):
+		(w as Node3D).visible = true
+	for gi in n.find_children("*", "GeometryInstance3D", true, false):
+		(gi as GeometryInstance3D).visibility_range_begin = 0.0
+		(gi as GeometryInstance3D).visibility_range_end = 0.0
+	for a in n.find_children("*", "AudioStreamPlayer3D", true, false):
+		(a as AudioStreamPlayer3D).stop()
+		(a as AudioStreamPlayer3D).autoplay = false
+	return n
 
 
 func _refresh_body_and_item() -> void:
 	# The local body is normally hidden in first person; show it and its weapon.
 	if _player == null:
+		return
+	_own_hidden.clear()
+	if _loaded:
+		# The live player is not part of a loaded replay: hide it (restored on exit).
+		for k in [&"body_visual", &"character"]:
+			var nd := _player.get(k) as Node3D
+			if nd != null and is_instance_valid(nd):
+				_own_hidden.append([nd, nd.visible])
+				nd.visible = false
 		return
 	var body := _player.get("body_visual") as Node3D
 	if body != null:
@@ -1119,6 +1364,7 @@ func _replay_process(delta: float) -> void:
 		_reassert_hud()
 	_update_camera(delta)
 	_update_overlay()
+	_world_tick(delta)
 
 
 func _index_for(t_abs: float) -> int:
@@ -1148,13 +1394,13 @@ func _apply_time(t_rel: float) -> void:
 		_rec_fov = lerpf(a["cam"][1], b["cam"][1], w)
 
 	# Vehicle wheels: local transforms carry steering, spin and suspension travel.
-	for wid in _wheels_live:
+	for wid in _wheel_nodes:
 		var wa = a.get("w", {}).get(wid)
 		var wb = b.get("w", {}).get(wid)
 		if wa == null and wb == null:
 			continue
-		var wn := instance_from_id(wid) as Node3D if is_instance_id_valid(wid) else null
-		if wn != null:
+		var wn = _wheel_nodes[wid]
+		if is_instance_valid(wn):
 			var xa: Transform3D = wa if wa != null else wb
 			var xb: Transform3D = wb if wb != null else wa
 			wn.transform = xa.interpolate_with(xb, w)
@@ -1243,31 +1489,38 @@ func _write_bones(sk: Skeleton3D, a: PackedFloat32Array, b: PackedFloat32Array, 
 # ------------------------------------------------------------------ cameras
 
 func _chars_now() -> Array:
+	# Recorded ids of the characters visible right now.
 	var out: Array = []
 	for id in _live:
 		if _live[id]["kind"] == "c":
 			var n := _node_for(id)
 			if n != null and n.visible:
-				out.append(n)
+				out.append(id)
 	return out
+
+
+func _is_own(id) -> bool:
+	if _rec_player_id != 0:
+		return id == _rec_player_id
+	var own = _player.get("character") if _player != null else null
+	return own != null and is_instance_valid(own) and (own as Object).get_instance_id() == id
 
 
 func _next_target() -> void:
 	var list := _chars_now()
 	if list.is_empty():
 		return
-	var own = _player.get("character") if _player != null else null
-	# stable order: the player first, then by instance id
+	# stable order: the player first, then by recorded id
 	list.sort_custom(func(a, b):
-		var ra: int = -1 if a == own else a.get_instance_id()
-		var rb: int = -1 if b == own else b.get_instance_id()
+		var ra: int = -1 if _is_own(a) else int(a)
+		var rb: int = -1 if _is_own(b) else int(b)
 		return ra < rb)
 	var idx := 0
 	for i in list.size():
-		if list[i].get_instance_id() == _target_id:
+		if list[i] == _target_id:
 			idx = (i + 1) % list.size()
 			break
-	_target_id = list[idx].get_instance_id()
+	_target_id = list[idx]
 	_mount = null
 	print(TAG, "target: ", _target_name())
 	# In free-fly the target is otherwise invisible: fly to a spot behind it, looking at it.
@@ -1285,9 +1538,9 @@ func _target_name() -> String:
 	var t := _target()
 	if t == null:
 		return "none"
-	if _player != null and t == _player.get("character"):
+	if _is_own(_target_id):
 		return "player"
-	if _standins.has(t.get_instance_id()):
+	if _standins.has(_target_id):
 		return "NPC (rebuilt)"
 	var p := t.get_parent()
 	if p != null and p.name == &"Visual" and p.get_parent() != null:
@@ -1307,9 +1560,9 @@ func _set_mode(m: int) -> void:
 
 
 func _target() -> Node3D:
-	if _target_id != 0 and is_instance_id_valid(_target_id):
-		return instance_from_id(_target_id) as Node3D
-	return null
+	if _target_id == 0:
+		return null
+	return _node_for(_target_id)
 
 
 func _find_mount(target: Node3D) -> Node3D:
@@ -1354,8 +1607,7 @@ func _update_camera(delta: float) -> void:
 
 
 func _first_person(tgt: Node3D) -> void:
-	var own = _player.get("character") if _player != null else null
-	if tgt == own and _rec_cam_ok:
+	if _is_own(_target_id) and _rec_cam_ok:
 		# the player's exact recorded view (position, look direction, aim zoom)
 		# Pushed forward out of the head model (the eye point is inside the skull mesh).
 		# Shift + PgUp/PgDn / arrows nudge it, F10 prints the result.
@@ -1391,7 +1643,7 @@ func _set_fp_view(on: bool) -> void:
 		return
 	var body := _player.get("body_visual") as Node3D
 	if body != null:
-		body.visible = not on
+		body.visible = (not on) and not _loaded
 	if _real_cam != null and is_instance_valid(_real_cam):
 		_real_cam.visible = on
 
@@ -1517,3 +1769,855 @@ func _update_overlay() -> void:
 	var names := {1: "free", 2: "gun fwd", 3: "gun back", 4: "orbit", 5: "first person"}
 	_label.text = "REPLAY %s  %.1f / %.1f s  x%s  cam: %s  target: %s  (T next)" % [
 		"▶" if _playing else "❚❚", _t, dur, str(_speed), names.get(_mode, "?"), _target_name()]
+	if _loaded and _loaded_name != "":
+		_label.text += "   [saved: %s]" % _loaded_name
+
+
+# ------------------------------------------------------------------ world culling during replay
+#
+# HOOD does not stream the city: the map scene stays loaded the whole session. What goes
+# missing around a far-away recording location is distance culling that the paused tree
+# leaves frozen at the player's current position:
+#  - NPC visuals (Npc._apply_cull: distance to PlayerViews.cull_point(local player))
+#  - parked / traffic vehicle bodies (Vehicle._apply_cull -> _show_body, mesh_cull_range)
+#  - building interiors and their furniture (BuildingInterior._update_activation, run by a
+#    pausable ticker, distance to the current camera)
+# Mesh visibility ranges, light distance fades and occlusion are worked out by the renderer
+# from the replay camera, so those already follow it.
+# While replaying, the game's own culling viewpoint (PlayerViews focus, which the opening
+# cinematic uses the same way) is moved to the replay camera and those checks are run by
+# hand. On exit everything is re-checked from the real player / camera.
+
+func _script_has(s: Script, m: String) -> bool:
+	if s == null:
+		return false
+	for d in s.get_script_method_list():
+		if String((d as Dictionary).get("name", "")) == m:
+			return true
+	return false
+
+
+func _view_scale() -> float:
+	var gc := get_node_or_null(^"/root/GameConfig")
+	if gc != null and gc.has_method("view_scale"):
+		return float(gc.call("view_scale"))
+	return 1.0
+
+
+func _world_begin() -> void:
+	_cull_queue.clear()
+	_cull_cars.clear()
+	_cull_npcs.clear()
+	_cull_ints.clear()
+	_cull_t = 0.0
+	_driven.clear()
+	for id in _live:
+		var p: Node = _node_for(id)
+		while p != null:
+			_driven[p.get_instance_id()] = true
+			p = p.get_parent()
+	if _loaded:
+		_hide_live_duplicates()
+	_pv = null
+	_pv_focus_id = 0
+	if ResourceLoader.exists(PV_PATH):
+		var s := load(PV_PATH) as Script
+		if _script_has(s, "set_focus") and _script_has(s, "clear_focus"):
+			_pv = s
+	if _pv != null and _cam != null:
+		var extra := PackedVector3Array()
+		var o: Variant = (_frames[0] as Dictionary).get("o")
+		if o is Vector3:
+			extra.append(o)
+		_pv.call("set_focus", _cam, extra)
+		_pv_focus_id = _cam.get_instance_id()
+	else:
+		print(TAG, "culling viewpoint helper not found: NPC / car culling keeps following the player")
+
+
+var _dupe_hidden: Array = []   # [node, visible] live copies of proxied vehicles / props
+
+
+func _hide_live_duplicates() -> void:
+	# A loaded replay shows proxies of the recorded cars / props. If the same car or prop
+	# still stands where it first appears in the recording (a parked car, a crate), hide
+	# the live one so the two don't overlap. Restored on exit.
+	var firsts: Array = []   # [scene path, first recorded position, radius]
+	for id in _standins:
+		var meta: Dictionary = _meta.get(id, {})
+		var kind := String(meta.get("kind", ""))
+		if kind != "v" and kind != "b":
+			continue
+		for f in _frames:
+			var xf: Variant = (f["b"] as Dictionary).get(id)
+			if xf is Transform3D:
+				firsts.append([String(meta.get("scene", "")), (xf as Transform3D).origin, 2.5 if kind == "v" else 1.0])
+				break
+	if firsts.is_empty():
+		return
+	for n in get_tree().root.find_children("*", "RigidBody3D", true, false):
+		if _driven.has(n.get_instance_id()) or not (n as Node3D).visible:
+			continue
+		var sp := String(n.scene_file_path)
+		if sp == "":
+			continue
+		for fr in firsts:
+			if fr[0] == sp and (n as Node3D).global_position.distance_to(fr[1]) <= fr[2]:
+				_dupe_hidden.append([n, (n as Node3D).visible])
+				(n as Node3D).visible = false
+				_driven[n.get_instance_id()] = true   # and leave it out of the culling ticks
+				break
+	if not _dupe_hidden.is_empty():
+		print(TAG, "hid ", _dupe_hidden.size(), " live cars/props that overlap their replay copies")
+
+
+func _world_tick(delta: float) -> void:
+	if _cam == null or not is_instance_valid(_cam):
+		return
+	if _cull_queue.is_empty():
+		_cull_t -= delta
+		if _cull_t > 0.0:
+			return
+		_cull_t = 0.25
+		var tree := get_tree()
+		_cull_queue.append_array(tree.get_nodes_in_group(&"vehicle"))
+		_cull_queue.append_array(tree.get_nodes_in_group(&"npc"))
+		_cull_queue.append_array(tree.get_nodes_in_group(&"building_interior"))
+	var cam_pos := _cam.global_position
+	var reach := _view_scale()
+	var budget := 80
+	while budget > 0 and not _cull_queue.is_empty():
+		budget -= 1
+		var n = _cull_queue.pop_back()
+		if not is_instance_valid(n) or not (n as Node).is_inside_tree():
+			continue
+		var nn := n as Node
+		if nn.is_in_group(&"building_interior"):
+			if nn.has_method("_update_activation"):
+				nn.call("_update_activation")   # uses the current camera = the replay camera
+				_cull_ints[nn] = true
+		elif nn.is_in_group(&"vehicle"):
+			if _live.has(nn.get_instance_id()) or _driven.has(nn.get_instance_id()) \
+					or not (nn is Node3D) or not nn.has_method("_show_body"):
+				continue
+			if nn.has_method("is_occupied") and nn.call("is_occupied") == true:
+				continue
+			var mr: Variant = nn.get("mesh_cull_range")
+			var cr: Variant = nn.get("_cull_range")
+			var r := maxf(float(mr) if mr != null else 58.0, float(cr) if cr != null else 0.0) * reach
+			var show := cam_pos.distance_to((nn as Node3D).global_position) <= r
+			if not _cull_cars.has(nn):
+				var was: Variant = nn.get("_mesh_shown")
+				_cull_cars[nn] = was if was is bool else true
+			nn.call("_show_body", show)
+		elif nn.is_in_group(&"npc"):
+			# NPCs whose character the replay drives keep the forced visibility.
+			if _driven.has(nn.get_instance_id()) or not nn.has_method("_apply_cull"):
+				continue
+			nn.call("_apply_cull")   # distance to PlayerViews focus = the replay camera
+			_cull_npcs[nn] = true
+
+
+func _world_end() -> void:
+	# Called after the real camera is current again and before the game unpauses.
+	if _pv != null and _pv_focus_id != 0:
+		_pv.call("clear_focus", _pv_focus_id)
+	_pv_focus_id = 0
+	for car in _cull_cars:
+		if is_instance_valid(car):
+			car.call("_show_body", _cull_cars[car])
+	for npc in _cull_npcs:
+		if is_instance_valid(npc) and (npc as Node).is_inside_tree():
+			npc.call("_apply_cull")
+	for b in _cull_ints:
+		if is_instance_valid(b) and (b as Node).is_inside_tree():
+			b.call("_update_activation")
+	for pair in _dupe_hidden:
+		if is_instance_valid(pair[0]):
+			(pair[0] as Node3D).visible = pair[1]
+	_dupe_hidden.clear()
+	_cull_queue.clear()
+	_cull_cars.clear()
+	_cull_npcs.clear()
+	_cull_ints.clear()
+	_driven.clear()
+
+
+# ------------------------------------------------------------------ saved replays
+
+var _save_thread: Thread
+
+
+func _exit_tree() -> void:
+	if _save_thread != null and _save_thread.is_started():
+		_save_thread.wait_to_finish()
+
+
+func _notify(msg: String, warn: bool = false) -> void:
+	print(TAG, msg)
+	if _br_status != null and is_instance_valid(_br_status):
+		_br_status.text = msg
+	var ui := get_node_or_null(^"/root/UIManager")
+	if ui != null and ui.has_method("toast"):
+		ui.call("toast", msg, 2 if warn else 0, 2.5)
+
+
+func _replays_dir() -> String:
+	if _replay_dir != "":
+		return _replay_dir
+	var want := OS.get_executable_path().get_base_dir().path_join("replays")
+	if _dir_writable(want):
+		_replay_dir = want
+	else:
+		_replay_dir = "user://replays"
+		DirAccess.make_dir_recursive_absolute(_replay_dir)
+		print(TAG, "game folder not writable (", want, "), using ", ProjectSettings.globalize_path(_replay_dir))
+	print(TAG, "replays folder: ", ProjectSettings.globalize_path(_replay_dir))
+	return _replay_dir
+
+
+func _dir_writable(dir: String) -> bool:
+	if dir == "" or not dir.is_absolute_path():
+		return false
+	if not DirAccess.dir_exists_absolute(dir) and DirAccess.make_dir_recursive_absolute(dir) != OK:
+		return false
+	var probe := dir.path_join(".write_test")
+	var f := FileAccess.open(probe, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.close()
+	DirAccess.remove_absolute(probe)
+	return true
+
+
+func _map_name() -> String:
+	# The outermost scene under res://scenes/world/ that holds the player.
+	var found := ""
+	var p: Node = _local_player()
+	while p != null:
+		var sp := String(p.scene_file_path)
+		if sp.begins_with("res://scenes/world/"):
+			found = sp.get_file().get_basename()
+		p = p.get_parent()
+	return found
+
+
+func _plain(v: Variant) -> Variant:
+	# Copy without any Object (only plain data goes into a replay file).
+	if v is Object:
+		return null
+	if v is Dictionary:
+		var o := {}
+		for k in v:
+			o[_plain(k)] = _plain(v[k])
+		return o
+	if v is Array:
+		var a: Array = []
+		for x in v:
+			a.append(_plain(x))
+		return a
+	return v
+
+
+func _paths_from(cam: Node, nodes: Array) -> PackedStringArray:
+	var out := PackedStringArray()
+	for nd in nodes:
+		if is_instance_valid(nd) and cam.is_ancestor_of(nd):
+			out.append(String(cam.get_path_to(nd)))
+		else:
+			out.append("")
+	return out
+
+
+func _build_save(label: String) -> Dictionary:
+	var cam: Node = null
+	var pl := _local_player()
+	if pl != null:
+		cam = pl.get("camera") as Node
+	# Frames: shallow copies (a frame's own dictionaries are never changed after capture);
+	# first-person node lists become paths relative to the player camera.
+	var fp_cache := {}
+	var frames: Array = []
+	frames.resize(_frames.size())
+	for i in _frames.size():
+		var f: Dictionary = _frames[i]
+		var g: Dictionary = f.duplicate()
+		if f.has("fp"):
+			var fp: Array = f["fp"]
+			g.erase("fp")
+			if cam != null and is_instance_valid(cam) and fp.size() >= 5:
+				var key := hash([fp[0], fp[3]])
+				if not fp_cache.has(key):
+					fp_cache[key] = [_paths_from(cam, fp[0]), _paths_from(cam, fp[3])]
+				var conv: Array = fp_cache[key]
+				g["fp"] = [conv[0], fp[1], fp[2], conv[1], fp[4]]
+		frames[i] = g
+	var evs: Array = []
+	for ev in _events:
+		var e: Dictionary = (ev as Dictionary).duplicate()
+		if e.has("stream"):
+			var st: Variant = e["stream"]
+			e.erase("stream")
+			var rp := String((st as Resource).resource_path) if st is Resource else ""
+			if rp == "":
+				continue
+			e["stream_path"] = rp   # reloaded from the game files when the replay is loaded
+		evs.append(_plain(e))
+	var date := Time.get_datetime_string_from_system(false, true)
+	var title := label if label != "" else "Replay " + date.substr(0, 16)
+	var o0: Variant = (_frames[0] as Dictionary).get("o", Vector3.ZERO)
+	return {
+		"format": SAVE_FORMAT,
+		"mod_version": VERSION,
+		"game_version": String(ProjectSettings.get_setting("application/config/version", "")),
+		"name": title,
+		"created": Time.get_unix_time_from_system(),
+		"date": date,
+		"duration": _duration(),
+		"map": _map_name(),
+		"hz": HZ,
+		"player": _rec_player_id,
+		"origin": o0,
+		"frames": frames,
+		"events": evs,
+		"meta": _plain(_meta),
+		"held": _plain(_held_meta),
+		"wmeta": _plain(_wmeta),
+	}
+
+
+func _info_path(path: String) -> String:
+	return path.get_basename() + ".json"
+
+
+func _info_of(data: Dictionary, file: String) -> Dictionary:
+	return {
+		"name": data["name"], "date": data["date"], "created": data["created"],
+		"duration": snappedf(float(data["duration"]), 0.01), "map": data["map"],
+		"mod_version": VERSION, "game_version": data["game_version"], "file": file,
+		"frames": (data["frames"] as Array).size(),
+	}
+
+
+func _write_info(path: String, info: Dictionary) -> bool:
+	var f := FileAccess.open(_info_path(path), FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify(info, "  "))
+	f.close()
+	return true
+
+
+func _read_info(path: String) -> Dictionary:
+	var ip := _info_path(path)
+	if not FileAccess.file_exists(ip):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(ip))
+	return parsed if parsed is Dictionary else {}
+
+
+func _save_current(label: String) -> void:
+	if _saving:
+		_notify("Still saving the previous replay...", true)
+		return
+	if _loaded or _frames.size() < 2:
+		_notify("Nothing recorded yet (F6 to record)", true)
+		return
+	var dir := _replays_dir()
+	var data := _build_save(label)
+	var base := "replay_" + Time.get_datetime_string_from_system(false, false).replace(":", "-").replace("T", "_")
+	var path := dir.path_join(base + "." + SAVE_EXT)
+	var k := 2
+	while FileAccess.file_exists(path):
+		path = dir.path_join("%s_%d.%s" % [base, k, SAVE_EXT])
+		k += 1
+	var info := _info_of(data, path.get_file())
+	_saving = true
+	print(TAG, "saving ", snappedf(_duration(), 0.1), " s to ", ProjectSettings.globalize_path(path))
+	# Compressing and writing a minute of poses takes a moment: do it off the main thread.
+	_save_thread = Thread.new()
+	_save_thread.start(_write_replay.bind(path, data, info))
+
+
+func _write_replay(path: String, data: Dictionary, info: Dictionary) -> void:
+	var ok := false
+	var f := FileAccess.open_compressed(path, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
+	if f != null:
+		f.store_var(data, false)
+		ok = f.get_error() == OK
+		f.close()
+		ok = ok and _write_info(path, info)
+	_save_done.call_deferred(path, ok, String(info.get("name", "")))
+
+
+func _save_done(path: String, ok: bool, title: String) -> void:
+	if _save_thread != null:
+		_save_thread.wait_to_finish()
+		_save_thread = null
+	_saving = false
+	if _browser_open():
+		_refresh_browser()
+	if ok:
+		_notify("Replay saved: " + title)
+	else:
+		_notify("Could not save the replay to " + ProjectSettings.globalize_path(path), true)
+
+
+func _list_replays() -> Array:
+	var dir := _replays_dir()
+	var out: Array = []
+	var da := DirAccess.open(dir)
+	if da == null:
+		return out
+	for fn in da.get_files():
+		if fn.get_extension().to_lower() != SAVE_EXT:
+			continue
+		var path := dir.path_join(fn)
+		var info := _read_info(path)
+		if info.is_empty():
+			info = {"name": fn.get_basename(), "date": "", "duration": -1.0, "created": 0}
+		info["path"] = path
+		out.append(info)
+	out.sort_custom(func(a, b) -> bool:
+		return float(a.get("created", 0)) > float(b.get("created", 0)))
+	return out
+
+
+func _read_replay(path: String) -> Dictionary:
+	var f := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
+	if f == null:
+		print(TAG, "cannot open ", path, " (error ", FileAccess.get_open_error(), ")")
+		return {}
+	var d: Variant = f.get_var(false)   # never decode objects from a file
+	f.close()
+	if not (d is Dictionary):
+		print(TAG, "not a replay file: ", path)
+		return {}
+	var dd: Dictionary = d
+	var fr: Variant = dd.get("frames")
+	if int(dd.get("format", 0)) != SAVE_FORMAT or not (fr is Array) or (fr as Array).size() < 2:
+		print(TAG, "unsupported replay file (format ", dd.get("format", "?"), "): ", path)
+		return {}
+	return dd
+
+
+func _rename(path: String, title: String) -> void:
+	title = title.strip_edges()
+	if title == "" or not FileAccess.file_exists(path):
+		return
+	var info := _read_info(path)
+	if String(info.get("name", "")) == title:
+		return
+	info["name"] = title
+	info.erase("path")
+	if not info.has("file"):
+		info["file"] = path.get_file()
+	if _write_info(path, info):
+		print(TAG, "renamed ", path.get_file(), " -> ", title)
+
+
+func _delete_replay(path: String) -> void:
+	DirAccess.remove_absolute(path)
+	var ip := _info_path(path)
+	if FileAccess.file_exists(ip):
+		DirAccess.remove_absolute(ip)
+	print(TAG, "deleted ", path.get_file())
+
+
+func _load_events(src: Variant) -> Array:
+	var out: Array = []
+	if not (src is Array):
+		return out
+	for ev in src:
+		if not (ev is Dictionary):
+			continue
+		var e: Dictionary = ev
+		if String(e.get("kind", "")) == "snd":
+			var sp := String(e.get("stream_path", ""))
+			if sp == "" or not ResourceLoader.exists(sp):
+				continue
+			var st := load(sp) as AudioStream
+			if st == null:
+				continue
+			e["stream"] = st
+		out.append(e)
+	return out
+
+
+func _play_loaded(d: Dictionary, title: String) -> void:
+	if _state == S.REPLAY:
+		return
+	if _local_player() == null:
+		_notify("Load into the game first", true)
+		return
+	if _state == S.RECORDING:
+		_state = S.IDLE
+		print(TAG, "recording stopped to play a saved replay (the recording is kept)")
+	# Park the live recording; it comes back when the saved replay ends.
+	_stash = {"frames": _frames, "events": _events, "meta": _meta, "held_items": _held_items,
+		"held_last": _held_last, "held_meta": _held_meta, "wmeta": _wmeta, "player": _rec_player_id}
+	_frames = d["frames"]
+	_events = _load_events(d.get("events"))
+	var m: Variant = d.get("meta")
+	_meta = m if m is Dictionary else {}
+	var hm: Variant = d.get("held")
+	_held_meta = hm if hm is Dictionary else {}
+	var wm: Variant = d.get("wmeta")
+	_wmeta = wm if wm is Dictionary else {}
+	_held_items = {}
+	_held_last = {}
+	_rec_player_id = int(d.get("player", 0))
+	_loaded = true
+	_loaded_name = title
+	var rec_map := String(d.get("map", ""))
+	var here := _map_name()
+	if rec_map != "" and here != "" and rec_map != here:
+		print(TAG, "note: replay recorded on ", rec_map, ", current map is ", here)
+	print(TAG, "playing saved replay '", title, "' (mod ", d.get("mod_version", "?"), ", ",
+		(d["frames"] as Array).size(), " frames)")
+	_start_replay()
+	if _state != S.REPLAY:
+		_unstash()
+
+
+func _unstash() -> void:
+	_loaded = false
+	_loaded_name = ""
+	if _stash.is_empty():
+		return
+	_frames = _stash["frames"]
+	_events = _stash["events"]
+	_meta = _stash["meta"]
+	_held_items = _stash["held_items"]
+	_held_last = _stash["held_last"]
+	_held_meta = _stash["held_meta"]
+	_wmeta = _stash["wmeta"]
+	_rec_player_id = _stash["player"]
+	_stash = {}
+
+
+# ------------------------------------------------------------------ pause menu + replay browser
+
+func _pause_window() -> Control:
+	if _pause_win_id != 0 and is_instance_id_valid(_pause_win_id):
+		var w := instance_from_id(_pause_win_id) as Control
+		if w != null and w.is_inside_tree():
+			return w
+	_pause_win_id = 0
+	var ui := get_node_or_null(^"/root/UIManager")
+	if ui == null or not ui.has_method("find_window"):
+		return null
+	var w2 := ui.call("find_window", &"pause") as Control
+	if w2 == null:
+		return null
+	_pause_win_id = w2.get_instance_id()
+	return w2
+
+
+func _pause_menu_poll(delta: float) -> void:
+	if _browser_open():
+		var pwb := _pause_window()
+		if pwb == null or pwb.get("is_open") != true:
+			_close_browser(false)   # the menu went away underneath (left the session...)
+		return
+	_pause_poll -= delta
+	if _pause_poll > 0.0:
+		return
+	_pause_poll = 0.25
+	var pw := _pause_window()
+	if pw == null:
+		return
+	if _pause_tile != null and is_instance_valid(_pause_tile) and _pause_tile.is_inside_tree() \
+			and pw.is_ancestor_of(_pause_tile):
+		# keep the tile the same size as the game's own (the menu resizes them on open)
+		if _pause_ref != null and is_instance_valid(_pause_ref):
+			_pause_tile.custom_minimum_size = _pause_ref.custom_minimum_size
+		return
+	if not _pause_failed:
+		_inject_pause_tile(pw)
+
+
+func _inject_pause_tile(pw: Control) -> void:
+	var ref := pw.find_child("ResumeButton", true, false) as Control
+	var grid: Node = ref.get_parent() if ref != null else null
+	var tile: Button = null
+	if ref != null and grid is GridContainer:
+		# Same tile class as the game's buttons (HubTile), set up like its own rows.
+		var scr := ref.get_script() as Script
+		if scr != null and scr.can_instantiate():
+			var t: Variant = scr.new()
+			if t is Button:
+				tile = t
+				if "icon_only" in tile:
+					tile.set("icon_only", true)
+				if "caption" in tile:
+					tile.set("caption", "Replays")
+				if "glyph" in tile:
+					tile.set("glyph", &"clip")
+			elif t is Node:
+				(t as Node).free()
+		if tile == null:
+			tile = Button.new()
+			tile.text = "Replays"
+		tile.custom_minimum_size = ref.custom_minimum_size
+		grid.add_child(tile)
+		_pause_ref = ref
+	else:
+		# Menu layout not recognised: a plain button in the menu's corner (the window root
+		# is hidden while the menu is closed, so the button only shows with the menu).
+		tile = Button.new()
+		tile.text = "REPLAYS"
+		tile.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+		tile.offset_left = -190
+		tile.offset_top = -70
+		tile.offset_right = -30
+		tile.offset_bottom = -30
+		pw.add_child(tile)
+		_pause_ref = null
+		print(TAG, "pause menu layout not recognised: added a plain Replays button")
+	if tile == null:
+		_pause_failed = true
+		print(TAG, "could not add a Replays button to the pause menu (F5 still saves)")
+		return
+	tile.name = "ReplaysButton"
+	tile.tooltip_text = "Saved replays (Replay mod, beta)"
+	tile.pressed.connect(_open_browser)
+	_pause_tile = tile
+	print(TAG, "Replays button added to the pause menu")
+
+
+func _browser_open() -> bool:
+	return _br_layer != null and is_instance_valid(_br_layer)
+
+
+func _game_theme() -> Theme:
+	for c in ProjectSettings.get_global_class_list():
+		if String((c as Dictionary).get("class", "")) == "UITheme":
+			var s := load(String((c as Dictionary).get("path", ""))) as Script
+			if _script_has(s, "get_theme"):
+				var t: Variant = s.call("get_theme")
+				if t is Theme:
+					return t
+	return null
+
+
+func _open_browser() -> void:
+	if _browser_open() or _state == S.REPLAY:
+		return
+	_br_pause = null
+	var pw := _pause_window()
+	if pw != null:
+		var panel: Variant = pw.get("_panel")
+		if panel is Control and is_instance_valid(panel):
+			_br_pause = panel
+			(panel as Control).visible = false   # same as the game's own Settings sub-page
+	_build_browser()
+	_refresh_browser()
+
+
+func _close_browser(back_to_menu: bool) -> void:
+	if _br_layer != null and is_instance_valid(_br_layer):
+		_br_layer.queue_free()
+	_br_layer = null
+	_br_list = null
+	_br_status = null
+	if _br_pause != null and is_instance_valid(_br_pause):
+		_br_pause.visible = true
+	_br_pause = null
+	if back_to_menu:
+		var pw := _pause_window()
+		if pw != null and pw.get("is_open") == true and pw.has_method("_on_settings_closed"):
+			pw.call("_on_settings_closed")   # the game's "sub-page closed" path: re-animates the menu
+
+
+func _br_button(text: String, cb: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, 34)
+	b.pressed.connect(cb)
+	return b
+
+
+func _br_label(text: String, size: int, alpha: float = 1.0) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override(&"font_size", size)
+	l.modulate = Color(1, 1, 1, alpha)
+	return l
+
+
+func _build_browser() -> void:
+	_br_layer = CanvasLayer.new()
+	_br_layer.name = "ReplayBrowser"
+	_br_layer.layer = 110
+	_br_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_br_layer)
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.6)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	var th := _game_theme()
+	if th != null:
+		dim.theme = th
+	_br_layer.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dim.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(860, 560)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.07, 0.07, 0.07, 0.97)
+	sb.border_color = Color(0.95, 0.95, 0.95, 0.3)
+	sb.set_border_width_all(1)
+	sb.set_content_margin_all(20)
+	panel.add_theme_stylebox_override(&"panel", sb)
+	center.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override(&"separation", 10)
+	panel.add_child(box)
+
+	var head := HBoxContainer.new()
+	head.add_child(_br_label("REPLAYS", 24))
+	head.add_child(_br_label("   beta " + VERSION, 13, 0.5))
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(spacer)
+	head.add_child(_br_button("  CLOSE  ", func() -> void: _close_browser(true)))
+	box.add_child(head)
+
+	var tools := HBoxContainer.new()
+	tools.add_theme_constant_override(&"separation", 8)
+	var save_name := LineEdit.new()
+	save_name.placeholder_text = "Name for the current recording (optional)"
+	save_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tools.add_child(save_name)
+	tools.add_child(_br_button("  SAVE CURRENT RECORDING  ", func() -> void:
+		_save_current(save_name.text.strip_edges())
+		save_name.text = ""))
+	tools.add_child(_br_button("  OPEN FOLDER  ", func() -> void:
+		OS.shell_open(ProjectSettings.globalize_path(_replays_dir()))))
+	box.add_child(tools)
+
+	_br_status = _br_label("", 14, 0.8)
+	box.add_child(_br_status)
+
+	var cols := HBoxContainer.new()
+	cols.add_theme_constant_override(&"separation", 8)
+	var c1 := _br_label("NAME  (click to rename)", 12, 0.55)
+	c1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cols.add_child(c1)
+	var c2 := _br_label("DATE", 12, 0.55)
+	c2.custom_minimum_size = Vector2(150, 0)
+	cols.add_child(c2)
+	var c3 := _br_label("LENGTH", 12, 0.55)
+	c3.custom_minimum_size = Vector2(70, 0)
+	cols.add_child(c3)
+	var c4 := Control.new()
+	c4.custom_minimum_size = Vector2(200, 0)
+	cols.add_child(c4)
+	box.add_child(cols)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	box.add_child(scroll)
+	_br_list = VBoxContainer.new()
+	_br_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_br_list.add_theme_constant_override(&"separation", 6)
+	scroll.add_child(_br_list)
+
+	var foot := _br_label("Folder: " + ProjectSettings.globalize_path(_replays_dir()) +
+		"\nEsc / Close: back to the menu.  F5 in game saves the current recording.", 12, 0.5)
+	foot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(foot)
+
+
+func _status_text() -> String:
+	if _frames.size() < 2 or _loaded:
+		return "Current recording: none (press F6 in game to record)"
+	return "Current recording: %.1f s%s" % [_duration(), "  (still recording)" if _state == S.RECORDING else ""]
+
+
+func _refresh_browser() -> void:
+	if _br_list == null or not is_instance_valid(_br_list):
+		return
+	for c in _br_list.get_children():
+		_br_list.remove_child(c)
+		c.queue_free()
+	var items := _list_replays()
+	if items.is_empty():
+		_br_list.add_child(_br_label("No saved replays yet. Record with F6, then press F5 or SAVE CURRENT RECORDING.", 14, 0.6))
+	for info in items:
+		_br_list.add_child(_br_row(info))
+	if _br_status != null and is_instance_valid(_br_status):
+		_br_status.text = _status_text()
+
+
+func _br_row(info: Dictionary) -> Control:
+	var path := String(info.get("path", ""))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override(&"separation", 8)
+	row.tooltip_text = "%s\nmap: %s   mod %s   game %s" % [path.get_file(), info.get("map", "?"),
+		info.get("mod_version", "?"), info.get("game_version", "?")]
+	var name_edit := LineEdit.new()
+	name_edit.text = String(info.get("name", path.get_file().get_basename()))
+	name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_edit.text_submitted.connect(func(t: String) -> void:
+		_rename(path, t)
+		name_edit.release_focus())
+	name_edit.focus_exited.connect(func() -> void:
+		if is_instance_valid(name_edit):
+			_rename(path, name_edit.text))
+	row.add_child(name_edit)
+	var date := _br_label(String(info.get("date", "")).substr(0, 16), 14)
+	date.custom_minimum_size = Vector2(150, 0)
+	row.add_child(date)
+	var dv := float(info.get("duration", -1.0))
+	var dur := _br_label(("%.1f s" % dv) if dv >= 0.0 else "?", 14)
+	dur.custom_minimum_size = Vector2(70, 0)
+	row.add_child(dur)
+	row.add_child(_br_button("  PLAY  ", func() -> void: _browser_play(path, name_edit.text)))
+	var del_btn := Button.new()
+	del_btn.text = "  DELETE  "
+	del_btn.custom_minimum_size = Vector2(110, 34)
+	del_btn.pressed.connect(func() -> void:
+		if del_btn.get_meta(&"armed", false):
+			_delete_replay(path)
+			_refresh_browser()
+			return
+		del_btn.set_meta(&"armed", true)
+		del_btn.text = "  CONFIRM?  "
+		get_tree().create_timer(3.0).timeout.connect(func() -> void:
+			if is_instance_valid(del_btn):
+				del_btn.set_meta(&"armed", false)
+				del_btn.text = "  DELETE  "))
+	row.add_child(del_btn)
+	return row
+
+
+func _browser_play(path: String, title: String) -> void:
+	if _saving:
+		_notify("Wait for the save to finish", true)
+		return
+	var d := _read_replay(path)
+	if d.is_empty():
+		_notify("Could not load " + path.get_file(), true)
+		return
+	if title.strip_edges() == "":
+		title = String(d.get("name", path.get_file().get_basename()))
+	_close_browser(false)
+	var pw := _pause_window()
+	if pw != null and pw.get("is_open") == true and pw.has_method("close"):
+		pw.call("close")
+	# Let the menu finish closing (it unpauses and re-captures the mouse) before the
+	# replay pauses the game.
+	var ui := get_node_or_null(^"/root/UIManager")
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < 1500:
+		await get_tree().process_frame
+		var st: Variant = ui.get("open_stack") if ui != null else null
+		if not (st is Array) or (st as Array).is_empty():
+			break
+	await get_tree().process_frame
+	_play_loaded(d, title)
