@@ -47,6 +47,7 @@ const BODY_RADIUS := 40.0
 const MAX_VEH := 20      # vehicles are recorded separately so loose props can't crowd them out
 const VEH_RADIUS := 250.0
 const MAX_DOORS := 60
+const LIVE_NPC_HIDE_RADIUS := 80.0   # loaded replays hide live NPCs this close to the recording
 const DOOR_RADIUS := 80.0
 const SCAN_BUDGET := 1500
 
@@ -2333,6 +2334,7 @@ func _hide_live_duplicates() -> void:
 			if xf is Transform3D:
 				firsts.append([String(meta.get("scene", "")), (xf as Transform3D).origin, 2.5 if kind == "v" else 1.0])
 				break
+	_hide_live_npcs()
 	if firsts.is_empty():
 		return
 	for n in get_tree().root.find_children("*", "RigidBody3D", true, false):
@@ -2349,6 +2351,32 @@ func _hide_live_duplicates() -> void:
 				break
 	if not _dupe_hidden.is_empty():
 		print(TAG, "hid ", _dupe_hidden.size(), " live cars/props that overlap their replay copies")
+
+
+func _hide_live_npcs() -> void:
+	# Every recorded character is rebuilt as a stand-in, so the real NPCs that happen to be
+	# standing around the recording area now would show up as extra, upright copies (most
+	# visibly when a stand-in ragdolls and uncovers the live NPC behind it).
+	var pts: Array = []
+	for idx in [0, _frames.size() / 2, _frames.size() - 1]:
+		var o: Variant = (_frames[idx] as Dictionary).get("o")
+		if o is Vector3:
+			pts.append(o)
+	if pts.is_empty():
+		return
+	var hidden := 0
+	for n in get_tree().get_nodes_in_group(&"npc"):
+		if not (n is Node3D) or not (n as Node3D).visible or _driven.has(n.get_instance_id()):
+			continue
+		for pt in pts:
+			if (n as Node3D).global_position.distance_to(pt) <= LIVE_NPC_HIDE_RADIUS:
+				_dupe_hidden.append([n, true])
+				(n as Node3D).visible = false
+				_driven[n.get_instance_id()] = true   # keep the culling ticks from showing it again
+				hidden += 1
+				break
+	if hidden > 0:
+		print(TAG, "hid ", hidden, " live NPCs near the recording (their recorded copies are shown)")
 
 
 func _world_tick(delta: float) -> void:
