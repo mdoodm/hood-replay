@@ -787,7 +787,7 @@ func _capture() -> void:
 			var look: Variant = n.get("_look")
 			_meta[nid] = {"kind": "c", "model": mp, "scale": (n as Node3D).scale,
 				"look": _plain(look) if look is Dictionary else {}}
-		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key(n)]
+		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key_for(n, player)]
 	var pcam := player.get("camera") as Camera3D
 	if pcam != null:
 		frame["cam"] = [pcam.global_transform, pcam.fov]  # exact first-person view
@@ -840,7 +840,22 @@ var _held_items: Dictionary = {}   # key -> detached copy of the item model a ch
 var _held_last: Dictionary = {}    # char id -> [child instance id, key]
 var _held_cur: Dictionary = {}     # char id -> key currently shown by the replay
 var _held_ours: Dictionary = {}    # char id -> model node the replay attached
+var _held_by_id: Dictionary = {}   # ids whose item we set through set_held_item
 var _held_saved: Dictionary = {}   # char id -> the game's own held nodes (restored on exit)
+
+
+func _held_key_for(n: Node, player: Node) -> String:
+	var key := _held_key(n)
+	if key != "" or player == null or player.get("character") != n:
+		return key
+	# The local player's body holds nothing in first person (the game only shows the item
+	# on the body in third person), so take the item id from the inventory instead.
+	if player.has_method("_visual_held_id") and player.has_method("_hand_item_id"):
+		var iid := String(player.call("_visual_held_id", player.call("_hand_item_id")))
+		if iid != "":
+			key = "item:" + iid
+			_held_meta[key] = {"item": iid}
+	return key
 
 
 func _held_key(n: Node) -> String:
@@ -887,6 +902,13 @@ func _apply_held(n: Node, id, key: String) -> void:
 	if ha == null or not is_instance_valid(ha):
 		return
 	_held_cur[id] = key
+	if _held_by_id.has(id) and not key.begins_with("item:") and n.has_method("set_held_item"):
+		n.call("set_held_item", &"")   # drop the item we built by id before showing the next one
+	if key.begins_with("item:") and n.has_method("set_held_item"):
+		# Held item known only by its game id: let the character build it.
+		_held_by_id[id] = true
+		n.call("set_held_item", StringName(key.substr(5)))
+		return
 	if _standins.has(id) and not _held_items.has(key) and n.has_method("set_held_item"):
 		# Proxy (loaded replay): no copied model, let the character build the item itself.
 		var item := String((_held_meta.get(key, {}) as Dictionary).get("item", "")) if key != "" else ""
@@ -914,6 +936,12 @@ func _apply_held(n: Node, id, key: String) -> void:
 
 
 func _restore_held() -> void:
+	for hid in _held_by_id:
+		var hn := _node_for(hid)
+		if hn != null and not _standins.has(hid) and _player != null and is_instance_valid(_player) \
+				and _player.has_method("_sync_local_body_item"):
+			_player.call("_sync_local_body_item")   # the game puts back what the body really holds
+	_held_by_id.clear()
 	for id in _held_saved:
 		var old = _held_ours.get(id)
 		if old != null and is_instance_valid(old):
@@ -1619,6 +1647,9 @@ func _make_standins(ids: Dictionary, world: Node) -> void:
 		var look: Variant = meta.get("look")
 		if look is Dictionary and not (look as Dictionary).is_empty() and ch.has_method("set_look"):
 			ch.call("set_look", look)
+			ch.call_deferred("set_look", look)   # again once the model has finished installing
+		elif made < 3:
+			print(TAG, "stand-in without a saved look: model=", mp)
 		var tree := ch.get_node_or_null(^"AnimTree")
 		if tree != null:
 			tree.set("active", false)
