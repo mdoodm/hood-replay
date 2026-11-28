@@ -1,6 +1,6 @@
-# HOOD Playtest: gun camera and instant replay
+# HOOD: gun camera and instant replay
 
-Two client-side, visual-only GDScript mods for the Steam game **HOOD Playtest**
+Two client-side, visual-only GDScript mods for the Steam game **HOOD** (full release, build 0.14.13; the Playtest build also works)
 (Godot 4.7). They are single-player tools. They don't change gameplay, saves or the
 network protocol.
 
@@ -49,6 +49,8 @@ ragdolls. Also recorded: nearby physics bodies, vehicles with wheels and door/tr
 panels, the player's first-person view, and the effects of gunshots (tracers, sound,
 muzzle flash, sparks, blood).
 
+Vehicles that are far from you are still shown in the replay (the game's distance culling is overridden while it plays).
+
 Known limits:
 - Muzzle smoke and blood decals aren't replayed.
 - Vehicle panels are matched by node name (`Door_FL`, `Trunk`, etc.).
@@ -56,14 +58,14 @@ Known limits:
 
 ## Install
 1. Find the game's user data folder. On Proton it is:
-   `<steam library>/steamapps/compatdata/5503010/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
+   `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
    On Windows it is `%APPDATA%\Godot\app_userdata\HOOD\`.
 2. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there.
 3. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder.
 4. Start the game. The log (`logs/godot.log` in the user data folder) should show
    `[GunCam] loaded` and `[Replay] loaded`.
 
-To uninstall, delete `override.cfg`.
+To uninstall, delete `override.cfg`. A game update may remove `override.cfg`; if the mods stop loading, copy it back.
 
 ## Notes
 - Use single-player or your own host only. These are visual tools and not for competitive use.

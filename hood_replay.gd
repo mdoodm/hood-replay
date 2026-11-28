@@ -28,8 +28,8 @@ const MAX_CHARS := 12
 const CHAR_RADIUS := 45.0
 const MAX_BODIES := 40
 const BODY_RADIUS := 40.0
-const MAX_VEH := 12      # vehicles are recorded separately so loose props can't crowd them out
-const VEH_RADIUS := 150.0
+const MAX_VEH := 20      # vehicles are recorded separately so loose props can't crowd them out
+const VEH_RADIUS := 250.0
 const SCAN_BUDGET := 1500
 
 enum S { IDLE, RECORDING, REPLAY }
@@ -753,6 +753,25 @@ func _start_replay() -> void:
 			var sk := _skeleton_of(n)
 			if sk != null:
 				st["bones"] = _read_bones(sk)
+		# Distance culling: the game hides far vehicle models/wheels and gives meshes a
+		# visibility range. Override both for the replay and remember them.
+		var vl: Array = []
+		var vm = n.get("_model")
+		if vm != null and is_instance_valid(vm) and vm is Node3D:
+			vl.append([vm, (vm as Node3D).visible])
+			(vm as Node3D).visible = true
+		for wnode in n.find_children("*", "VehicleWheel3D", true, false):
+			vl.append([wnode, (wnode as Node3D).visible])
+			(wnode as Node3D).visible = true
+		st["vl"] = vl
+		var vr: Array = []
+		for gi in n.find_children("*", "GeometryInstance3D", true, false):
+			var g := gi as GeometryInstance3D
+			if g.visibility_range_end > 0.0 or g.visibility_range_begin > 0.0:
+				vr.append([g, g.visibility_range_begin, g.visibility_range_end])
+				g.visibility_range_begin = 0.0
+				g.visibility_range_end = 0.0
+		st["vr"] = vr
 		_live[id] = st
 
 	_wheels_live.clear()
@@ -846,6 +865,15 @@ func _stop_replay() -> void:
 			for c in st["chain"]:
 				if is_instance_valid(c[0]):
 					(c[0] as Node3D).visible = c[1]
+		if st.has("vl"):
+			for c in st["vl"]:
+				if is_instance_valid(c[0]):
+					(c[0] as Node3D).visible = c[1]
+		if st.has("vr"):
+			for c in st["vr"]:
+				if is_instance_valid(c[0]):
+					(c[0] as GeometryInstance3D).visibility_range_begin = c[1]
+					(c[0] as GeometryInstance3D).visibility_range_end = c[2]
 		if st.has("tr"):
 			for c in st["tr"]:
 				if is_instance_valid(c[0]):
