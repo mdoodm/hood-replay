@@ -34,6 +34,11 @@ const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
 const CHAR_SCENE := "res://scenes/characters/base_character.tscn"
 const KEEP_SECONDS := 60.0
+const CFG_PATH := "user://hood_replay.cfg"
+const MAX_REC_DEFAULT := 300.0   # recording stops by itself after this many seconds
+const MAX_REC_MIN := 60.0
+const MAX_REC_MAX := 1800.0
+const MAX_REC_STEP := 60.0
 const HZ := 30.0
 const MAX_CHARS := 12
 const CHAR_RADIUS := 45.0
@@ -139,6 +144,11 @@ var _bar_fill: ColorRect
 var _label: Label
 var _help: Label
 var _rec_cam := Transform3D.IDENTITY
+var _max_rec := MAX_REC_DEFAULT   # auto-stop limit in seconds (adjustable, saved in CFG_PATH)
+var _rec_layer: CanvasLayer
+var _rec_dot: Label
+var _rec_time: Label
+var _rec_val: Label               # limit readout in the browser
 var _unsaved := false  # the live recording has not been written to disk yet
 var _rec_fov := 75.0
 var _rec_cam_ok := false
@@ -160,6 +170,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	process_priority = 1000  # run after the game's own _process so we read final poses
 	get_tree().node_added.connect(_on_node_added)
+	_load_settings()
 	print(TAG, "loaded v", VERSION, ". F6 record, F7 replay, F5 save replay, Esc menu -> Replays")
 
 
@@ -322,6 +333,83 @@ func _local_player() -> Node:
 	return n if n != null and is_instance_valid(n) else null
 
 
+func _fmt_time(secs: float) -> String:
+	var t := int(secs)
+	return "%d:%02d" % [t / 60, t % 60]
+
+
+func _load_settings() -> void:
+	var cf := ConfigFile.new()
+	if cf.load(CFG_PATH) == OK:
+		_max_rec = clampf(float(cf.get_value("replay", "max_record_seconds", MAX_REC_DEFAULT)), MAX_REC_MIN, MAX_REC_MAX)
+
+
+func _set_max_rec(v: float) -> void:
+	_max_rec = clampf(v, MAX_REC_MIN, MAX_REC_MAX)
+	var cf := ConfigFile.new()
+	cf.load(CFG_PATH)
+	cf.set_value("replay", "max_record_seconds", _max_rec)
+	cf.save(CFG_PATH)
+	if _rec_val != null and is_instance_valid(_rec_val):
+		_rec_val.text = _fmt_time(_max_rec)
+
+
+# VHS-style "REC [elapsed/limit]" badge in the top right while recording.
+func _update_rec_hud() -> void:
+	var recording := _state == S.RECORDING
+	if not recording:
+		if _rec_layer != null and is_instance_valid(_rec_layer):
+			_rec_layer.visible = false
+		return
+	if _rec_layer == null or not is_instance_valid(_rec_layer):
+		_build_rec_hud()
+	_rec_layer.visible = true
+	var near_end := _max_rec - _clock < 30.0
+	_rec_dot.visible = int(Time.get_ticks_msec() / 500) % 2 == 0
+	_rec_time.text = "[%s/%s]" % [_fmt_time(_clock), _fmt_time(_max_rec)]
+	_rec_time.add_theme_color_override(&"font_color",
+		Color(1.0, 0.35, 0.3) if near_end else Color(0.92, 0.92, 0.92))
+
+
+func _build_rec_hud() -> void:
+	_rec_layer = CanvasLayer.new()
+	_rec_layer.name = "ReplayRecHud"
+	_rec_layer.layer = 100
+	_rec_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_rec_layer)
+	var box := HBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	box.offset_right = -28
+	box.offset_top = 22
+	box.add_theme_constant_override(&"separation", 10)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rec_layer.add_child(box)
+	_rec_dot = _rec_badge("\u25CF", 30, Color(0.95, 0.1, 0.1))
+	box.add_child(_rec_dot)
+	box.add_child(_rec_badge("REC", 26, Color(0.95, 0.95, 0.95)))
+	_rec_time = _rec_badge("[0:00/0:00]", 26, Color(0.92, 0.92, 0.92))
+	box.add_child(_rec_time)
+
+
+func _rec_badge(text: String, size: int, col: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var f := SystemFont.new()
+	f.font_names = PackedStringArray(["Courier New", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
+	f.font_weight = 700
+	l.add_theme_font_override(&"font", f)
+	l.add_theme_font_size_override(&"font_size", size)
+	l.add_theme_color_override(&"font_color", col)
+	l.add_theme_color_override(&"font_shadow_color", Color(1.0, 0.0, 0.1, 0.55))  # red/blue smear
+	l.add_theme_constant_override(&"shadow_offset_x", 3)
+	l.add_theme_constant_override(&"shadow_offset_y", 0)
+	l.add_theme_color_override(&"font_outline_color", Color(0, 0, 0, 0.9))
+	l.add_theme_constant_override(&"outline_size", 4)
+	return l
+
+
 func _toggle_record() -> void:
 	if _state == S.REPLAY:
 		return
@@ -350,14 +438,19 @@ func _toggle_record() -> void:
 	_acc = 0.0
 	_unsaved = true
 	_state = S.RECORDING
-	print(TAG, "recording (last ", KEEP_SECONDS, " s kept)")
+	print(TAG, "recording (last ", KEEP_SECONDS, " s kept, auto-stop at ", _fmt_time(_max_rec), ")")
 
 
 func _process(delta: float) -> void:
+	_update_rec_hud()
 	if _state == S.RECORDING:
 		_scan_step()
 		_poll_pooled()
 		_clock += delta
+		if _clock >= _max_rec:
+			_toggle_record()  # stops and auto-saves
+			_notify("Recording stopped at the %s limit. It was saved." % _fmt_time(_max_rec), true)
+			return
 		_acc += delta
 		if _acc >= 1.0 / HZ:
 			_acc = fmod(_acc, 1.0 / HZ)
@@ -2510,6 +2603,18 @@ func _build_browser() -> void:
 	tools.add_child(_br_button("  OPEN FOLDER  ", func() -> void:
 		OS.shell_open(ProjectSettings.globalize_path(_replays_dir()))))
 	box.add_child(tools)
+
+	var lim := HBoxContainer.new()
+	lim.add_theme_constant_override(&"separation", 8)
+	lim.add_child(_br_label("Stop recording automatically after", 14, 0.8))
+	lim.add_child(_br_button("  -  ", func() -> void: _set_max_rec(_max_rec - MAX_REC_STEP)))
+	_rec_val = _br_label(_fmt_time(_max_rec), 16)
+	_rec_val.custom_minimum_size = Vector2(56, 0)
+	_rec_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lim.add_child(_rec_val)
+	lim.add_child(_br_button("  +  ", func() -> void: _set_max_rec(_max_rec + MAX_REC_STEP)))
+	lim.add_child(_br_label("(min:sec, 1 minute steps)", 12, 0.5))
+	box.add_child(lim)
 
 	_br_status = _br_label("", 14, 0.8)
 	box.add_child(_br_status)

@@ -71,6 +71,7 @@ they were. Rain follows your real position.
 
 ### Saved replays (beta)
 - **Every recording is saved automatically** when it ends (F6 to stop, or when you press F7 or start a new recording). **F5** also saves the current buffer on demand.
+- **Auto-stop:** a recording stops and saves itself after 5:00 by default, in case you forget it. Change the limit (1:00 to 30:00) in Esc, Replays. It is stored in `user://hood_replay.cfg`. A red blinking **REC [time/limit]** badge shows in the top right while recording.
   You can do this while recording or after you stop.
 - **Esc menu, Replays tile**: opens the replay browser. It lists saved replays (name,
   date, length) and has these controls:
