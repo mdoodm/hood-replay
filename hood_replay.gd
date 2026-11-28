@@ -481,11 +481,12 @@ func _update_rec_hud() -> void:
 
 func _build_rec_hud() -> void:
 	# Drawn at a tiny resolution in a SubViewport and blown up with nearest-neighbour
-	# filtering, so it looks like a low-res PS2-era overlay.
-	# Design size 112x16 at 3x; the real pixel size follows the game's Pixelation setting.
+	# filtering, so it looks like a low-res PS2-era overlay. Design size 160x20 at 3x;
+	# the real pixel size follows the game's Pixelation setting.
 	var px := _badge_px()
 	_rec_px = px
-	var vsize := Vector2i(ceili(336.0 / px), ceili(48.0 / px))
+	var design := Vector2(160, 20)
+	var vsize := Vector2i(ceili(design.x * 3.0 / px), ceili(design.y * 3.0 / px))
 	_rec_layer = CanvasLayer.new()
 	_rec_layer.name = "ReplayRecHud"
 	_rec_layer.layer = 100
@@ -499,27 +500,30 @@ func _build_rec_hud() -> void:
 	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
 	_rec_layer.add_child(vp)
-	var bg := ColorRect.new()
-	bg.color = Color(0.0, 0.0, 0.12, 0.6)
-	bg.size = Vector2(112, 16)
-	vp.add_child(bg)
-	var edge := ColorRect.new()   # hard 1 px frame
-	edge.color = Color(0.9, 0.9, 0.95, 0.9)
-	edge.size = Vector2(112, 16)
-	bg.add_child(edge)
+	var frame := ColorRect.new()   # hard 1 px light frame
+	frame.color = Color(0.9, 0.9, 0.95, 0.9)
+	frame.size = design
+	vp.add_child(frame)
 	var inner := ColorRect.new()
-	inner.color = Color(0.0, 0.0, 0.12, 0.85)
+	inner.color = Color(0.0, 0.0, 0.1, 0.8)
 	inner.position = Vector2(1, 1)
-	inner.size = Vector2(110, 14)
-	edge.add_child(inner)
+	inner.size = design - Vector2(2, 2)
+	vp.add_child(inner)
+	var row := HBoxContainer.new()
+	row.position = Vector2(6, 0)
+	row.size = Vector2(design.x - 12.0, design.y)
+	row.alignment = BoxContainer.ALIGNMENT_BEGIN
+	row.add_theme_constant_override(&"separation", 6)
+	vp.add_child(row)
+	var dot_box := CenterContainer.new()
 	_rec_dot = ColorRect.new()
 	_rec_dot.color = Color(1.0, 0.1, 0.1)
-	_rec_dot.position = Vector2(4, 4)
-	_rec_dot.size = Vector2(8, 8)
-	vp.add_child(_rec_dot)
-	vp.add_child(_pixel_label("REC", 15, Vector2(16, 1), Color(1, 1, 1)))
-	_rec_time = _pixel_label("[0:00/0:00]", 15, Vector2(42, 1), Color(0.9, 0.95, 1.0))
-	vp.add_child(_rec_time)
+	_rec_dot.custom_minimum_size = Vector2(8, 8)
+	dot_box.add_child(_rec_dot)
+	row.add_child(dot_box)
+	row.add_child(_pixel_label("REC", 12, Color(1, 1, 1)))
+	_rec_time = _pixel_label("[0:00/0:00]", 12, Color(0.9, 0.95, 1.0))
+	row.add_child(_rec_time)
 	var tr := TextureRect.new()
 	tr.texture = vp.get_texture()
 	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -534,10 +538,10 @@ func _build_rec_hud() -> void:
 	_rec_layer.add_child(tr)
 
 
-func _pixel_label(text: String, size: int, pos: Vector2, col: Color) -> Label:
+func _pixel_label(text: String, size: int, col: Color) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.position = pos
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	var f := load("res://fonts/ari-w9500-bold.ttf") as FontFile
 	if f != null:
 		f = f.duplicate() as FontFile
