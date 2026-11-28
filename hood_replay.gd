@@ -46,6 +46,8 @@ const MAX_BODIES := 40
 const BODY_RADIUS := 40.0
 const MAX_VEH := 20      # vehicles are recorded separately so loose props can't crowd them out
 const VEH_RADIUS := 250.0
+const MAX_DOORS := 60
+const DOOR_RADIUS := 80.0
 const SCAN_BUDGET := 1500
 
 enum S { IDLE, RECORDING, REPLAY }
@@ -62,6 +64,11 @@ var _found_bodies: Array = []
 var _cand_chars: Array = []
 var _cand_bodies: Array = []
 var _found_veh: Array = []
+var _found_doors: Array = []
+var _cand_doors: Array = []
+var _door_paths: Dictionary = {}   # instance id -> node path string
+var _door_nodes: Dictionary = {}   # path string -> swing door driven in this replay
+var _doors_live: Dictionary = {}   # path string -> [amount, latch, sign, pim list] before replay
 var _cand_veh: Array = []
 var _wheel_cache: Dictionary = {}   # vehicle id -> Array of VehicleWheel3D
 var _wheels_live: Dictionary = {}   # wheel id -> local Transform3D before replay
@@ -146,7 +153,13 @@ var _help: Label
 var _rec_cam := Transform3D.IDENTITY
 var _max_rec := MAX_REC_DEFAULT   # auto-stop limit in seconds (adjustable, saved in CFG_PATH)
 var _rec_layer: CanvasLayer
-var _rec_dot: Label
+var _rec_px := 3                  # pixel size the badge was built with
+var _badge_follow := true         # badge pixel size follows the game's Pixelation setting
+var _vhs_on := false              # VHS filter during replay (off by default)
+var _vhs_layer: CanvasLayer
+var _vhs_btn: Button
+var _badge_btn: Button
+var _rec_dot: Control
 var _rec_time: Label
 var _rec_val: Label               # limit readout in the browser
 var _unsaved := false  # the live recording has not been written to disk yet
@@ -162,7 +175,7 @@ Home / End  start / end    [ / ]  slower / faster
 4  orbit (mouse, wheel)   5  first person   T  next target
 Shift + arrows / PgUp PgDn  move gun cam
 Ctrl + arrows / PgUp PgDn   rotate / roll gun cam
-F10 print offsets   F11 reset   H timeline bar
+F10 print offsets   F11 reset   H timeline bar   V VHS filter
 Esc / F7  exit replay"""
 
 
@@ -314,6 +327,8 @@ func _replay_key(event: InputEventKey) -> void:
 		KEY_F4:
 			if _help != null:
 				_help.visible = not _help.visible
+		KEY_V:
+			_set_vhs(not _vhs_on)
 		KEY_H:
 			if _layer != null:
 				_layer.visible = not _layer.visible
@@ -342,6 +357,96 @@ func _load_settings() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(CFG_PATH) == OK:
 		_max_rec = clampf(float(cf.get_value("replay", "max_record_seconds", MAX_REC_DEFAULT)), MAX_REC_MIN, MAX_REC_MAX)
+		_badge_follow = bool(cf.get_value("replay", "badge_follow_pixelation", true))
+		_vhs_on = bool(cf.get_value("replay", "vhs_filter", false))
+
+
+func _save_setting(key: String, v: Variant) -> void:
+	var cf := ConfigFile.new()
+	cf.load(CFG_PATH)
+	cf.set_value("replay", key, v)
+	cf.save(CFG_PATH)
+
+
+func _badge_px() -> int:
+	if not _badge_follow:
+		return 3
+	var gc := get_node_or_null(^"/root/GameConfig")
+	var v: Variant = gc.get("pixel_shrink") if gc != null else null
+	return clampi(int(v) if v != null else 3, 1, 8)
+
+
+func _set_badge_follow(on: bool) -> void:
+	_badge_follow = on
+	_save_setting("badge_follow_pixelation", on)
+	_sync_setting_buttons()
+
+
+func _set_vhs(on: bool) -> void:
+	_vhs_on = on
+	_save_setting("vhs_filter", on)
+	_sync_setting_buttons()
+	if _state == S.REPLAY:
+		_apply_vhs()
+
+
+func _sync_setting_buttons() -> void:
+	if _vhs_btn != null and is_instance_valid(_vhs_btn):
+		_vhs_btn.text = "  VHS FILTER: " + ("ON" if _vhs_on else "OFF") + "  "
+	if _badge_btn != null and is_instance_valid(_badge_btn):
+		_badge_btn.text = "  BADGE PIXELS: " + ("GAME SETTING (1/%d)" % _badge_px() if _badge_follow else "FIXED") + "  "
+
+
+const VHS_SHADER := """shader_type canvas_item;
+uniform sampler2D scr : hint_screen_texture, filter_linear, repeat_disable;
+float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+void fragment() {
+	vec2 uv = SCREEN_UV;
+	float res_y = 1.0 / SCREEN_PIXEL_SIZE.y;
+	float t = TIME;
+	float line = floor(uv.y * 240.0);
+	uv.x += (h(vec2(line, floor(t * 18.0))) - 0.5) * 0.0018;
+	float bar = fract(t * 0.09);
+	float g = smoothstep(0.035, 0.0, abs(uv.y - bar));
+	uv.x += g * 0.012 * sin(uv.y * 180.0 + t * 30.0);
+	float ca = 0.0028 + g * 0.006;
+	vec3 c;
+	c.r = texture(scr, uv + vec2(ca, 0.0)).r;
+	c.g = texture(scr, uv).g;
+	c.b = texture(scr, uv - vec2(ca, 0.0)).b;
+	float scan = 0.9 + 0.1 * sin(uv.y * res_y * 3.14159);
+	c *= scan;
+	c += (h(uv * vec2(900.0, res_y) + t) - 0.5) * 0.11;
+	float l = dot(c, vec3(0.299, 0.587, 0.114));
+	c = mix(vec3(l), c, 0.8) * vec3(1.03, 1.0, 0.94);
+	c += g * 0.06;
+	vec2 q = SCREEN_UV - 0.5;
+	c *= 1.0 - dot(q, q) * 0.9;
+	COLOR = vec4(c, 1.0);
+}
+"""
+
+
+func _apply_vhs() -> void:
+	if _vhs_layer != null and is_instance_valid(_vhs_layer):
+		_vhs_layer.queue_free()
+	_vhs_layer = null
+	if not _vhs_on or _state != S.REPLAY:
+		return
+	_vhs_layer = CanvasLayer.new()
+	_vhs_layer.name = "ReplayVhs"
+	_vhs_layer.layer = 150
+	_vhs_layer.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(_vhs_layer)
+	var r := ColorRect.new()
+	r.set_anchors_preset(Control.PRESET_FULL_RECT)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := Shader.new()
+	sh.code = VHS_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	r.material = m
+	_vhs_layer.add_child(r)
 
 
 func _set_max_rec(v: float) -> void:
@@ -361,6 +466,9 @@ func _update_rec_hud() -> void:
 		if _rec_layer != null and is_instance_valid(_rec_layer):
 			_rec_layer.visible = false
 		return
+	if _rec_layer != null and is_instance_valid(_rec_layer) and _rec_px != _badge_px():
+		_rec_layer.queue_free()
+		_rec_layer = null
 	if _rec_layer == null or not is_instance_valid(_rec_layer):
 		_build_rec_hud()
 	_rec_layer.visible = true
@@ -372,41 +480,76 @@ func _update_rec_hud() -> void:
 
 
 func _build_rec_hud() -> void:
+	# Drawn at a tiny resolution in a SubViewport and blown up with nearest-neighbour
+	# filtering, so it looks like a low-res PS2-era overlay.
+	# Design size 112x16 at 3x; the real pixel size follows the game's Pixelation setting.
+	var px := _badge_px()
+	_rec_px = px
+	var vsize := Vector2i(ceili(336.0 / px), ceili(48.0 / px))
 	_rec_layer = CanvasLayer.new()
 	_rec_layer.name = "ReplayRecHud"
 	_rec_layer.layer = 100
 	_rec_layer.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(_rec_layer)
-	var box := HBoxContainer.new()
-	box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	box.offset_right = -28
-	box.offset_top = 22
-	box.add_theme_constant_override(&"separation", 10)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_rec_layer.add_child(box)
-	_rec_dot = _rec_badge("\u25CF", 30, Color(0.95, 0.1, 0.1))
-	box.add_child(_rec_dot)
-	box.add_child(_rec_badge("REC", 26, Color(0.95, 0.95, 0.95)))
-	_rec_time = _rec_badge("[0:00/0:00]", 26, Color(0.92, 0.92, 0.92))
-	box.add_child(_rec_time)
+	var vp := SubViewport.new()
+	vp.size = vsize
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.canvas_transform = Transform2D().scaled(Vector2.ONE * 3.0 / px)
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	_rec_layer.add_child(vp)
+	var bg := ColorRect.new()
+	bg.color = Color(0.0, 0.0, 0.12, 0.6)
+	bg.size = Vector2(112, 16)
+	vp.add_child(bg)
+	var edge := ColorRect.new()   # hard 1 px frame
+	edge.color = Color(0.9, 0.9, 0.95, 0.9)
+	edge.size = Vector2(112, 16)
+	bg.add_child(edge)
+	var inner := ColorRect.new()
+	inner.color = Color(0.0, 0.0, 0.12, 0.85)
+	inner.position = Vector2(1, 1)
+	inner.size = Vector2(110, 14)
+	edge.add_child(inner)
+	_rec_dot = ColorRect.new()
+	_rec_dot.color = Color(1.0, 0.1, 0.1)
+	_rec_dot.position = Vector2(4, 4)
+	_rec_dot.size = Vector2(8, 8)
+	vp.add_child(_rec_dot)
+	vp.add_child(_pixel_label("REC", 15, Vector2(16, 1), Color(1, 1, 1)))
+	_rec_time = _pixel_label("[0:00/0:00]", 15, Vector2(42, 1), Color(0.9, 0.95, 1.0))
+	vp.add_child(_rec_time)
+	var tr := TextureRect.new()
+	tr.texture = vp.get_texture()
+	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	tr.stretch_mode = TextureRect.STRETCH_SCALE
+	tr.size = Vector2(vsize * px)
+	tr.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr.offset_left = -float(vsize.x * px) - 24.0
+	tr.offset_right = -24.0
+	tr.offset_top = 20.0
+	tr.offset_bottom = 20.0 + float(vsize.y * px)
+	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rec_layer.add_child(tr)
 
 
-func _rec_badge(text: String, size: int, col: Color) -> Label:
+func _pixel_label(text: String, size: int, pos: Vector2, col: Color) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var f := SystemFont.new()
-	f.font_names = PackedStringArray(["Courier New", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
-	f.font_weight = 700
-	l.add_theme_font_override(&"font", f)
+	l.position = pos
+	var f := load("res://fonts/ari-w9500-bold.ttf") as FontFile
+	if f != null:
+		f = f.duplicate() as FontFile
+		f.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+		f.hinting = TextServer.HINTING_NONE
+		f.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+		l.add_theme_font_override(&"font", f)
 	l.add_theme_font_size_override(&"font_size", size)
 	l.add_theme_color_override(&"font_color", col)
-	l.add_theme_color_override(&"font_shadow_color", Color(1.0, 0.0, 0.1, 0.55))  # red/blue smear
-	l.add_theme_constant_override(&"shadow_offset_x", 3)
-	l.add_theme_constant_override(&"shadow_offset_y", 0)
-	l.add_theme_color_override(&"font_outline_color", Color(0, 0, 0, 0.9))
-	l.add_theme_constant_override(&"outline_size", 4)
+	l.add_theme_color_override(&"font_shadow_color", Color(0.0, 0.0, 0.0, 1.0))
+	l.add_theme_constant_override(&"shadow_offset_x", 1)
+	l.add_theme_constant_override(&"shadow_offset_y", 1)
 	return l
 
 
@@ -432,6 +575,8 @@ func _toggle_record() -> void:
 	_found_chars = []
 	_found_bodies = []
 	_found_veh = []
+	_found_doors = []
+	_cand_doors = []
 	_wheel_cache.clear()
 	_clear_held_cache()
 	_clock = 0.0
@@ -466,10 +611,12 @@ func _scan_step() -> void:
 		_cand_chars = _found_chars
 		_cand_bodies = _found_bodies
 		_cand_veh = _found_veh
+		_cand_doors = _found_doors
 		_pool = _found_pool
 		_found_chars = []
 		_found_bodies = []
 		_found_veh = []
+		_found_doors = []
 		_found_pool = []
 		_scan_stack.append(get_tree().root)
 	var budget := SCAN_BUDGET
@@ -483,6 +630,8 @@ func _scan_step() -> void:
 			continue  # don't descend into the rig
 		if n is VehicleBody3D:
 			_found_veh.append(n)
+		elif n is Node3D and _is_swing_door(n):
+			_found_doors.append(n)
 		elif n is RigidBody3D:
 			_found_bodies.append(n)
 		elif (n is CPUParticles3D and String(n.name).begins_with("BloodBurst")) \
@@ -490,6 +639,11 @@ func _scan_step() -> void:
 			_found_pool.append(n)
 		for c in n.get_children():
 			_scan_stack.append(c)
+
+
+func _is_swing_door(n: Node) -> bool:
+	var s = n.get_script()
+	return s != null and String(s.resource_path).ends_with("/swing_door.gd")
 
 
 func _is_character(n: Node) -> bool:
@@ -626,6 +780,16 @@ func _capture() -> void:
 			if is_instance_valid(w):
 				wheels[w.get_instance_id()] = (w as Node3D).transform  # steering, spin, suspension
 	frame["w"] = wheels
+	# Building / garage doors: the game animates these in _physics_process, which is
+	# paused during replay, so record how far open each one is.
+	var doors := {}
+	for dn in _nearest(_cand_doors, origin, DOOR_RADIUS, MAX_DOORS):
+		var did: int = dn.get_instance_id()
+		if not _door_paths.has(did):
+			_door_paths[did] = String(dn.get_path())
+		doors[_door_paths[did]] = [float(dn.get("_amount")), float(dn.get("_latch_amount")),
+			float(dn.get("_open_sign"))]
+	frame["d"] = doors
 	_frames.append(frame)
 	while _frames.size() > 2 and _clock - float(_frames[0]["t"]) > KEEP_SECONDS:
 		_frames.pop_front()
@@ -1002,6 +1166,7 @@ func _start_replay() -> void:
 	_cam.make_current()
 	_make_standins(ids, vp if vp != null else self)
 	_bind_wheels()
+	_bind_doors()
 	if _loaded:
 		_resolve_loaded_fp()
 	_start_cam_at_recording()
@@ -1016,12 +1181,58 @@ func _start_replay() -> void:
 	get_tree().paused = true
 	_hide_hud()
 	_build_overlay()
+	_apply_vhs()
 	_refresh_body_and_item()
 	if _live.has(_target_id):
 		_live[_target_id]["vis"] = true  # own character is normally hidden in first person
 	_world_begin()
 	print(TAG, "replay start", (" (saved: " + _loaded_name + ")") if _loaded else "", ": ",
 		snappedf(_duration(), 0.1), " s. 1 free, 2/3 gun cam, 4 orbit, F7 exit")
+
+
+func _door_parts(d: Node) -> Array:
+	var out: Array = []
+	for k in ["_panel", "_latch", "_roll_mesh"]:
+		var part: Variant = d.get(k)
+		if part is Node3D and is_instance_valid(part):
+			out.append(part)
+	return out
+
+
+func _bind_doors() -> void:
+	_door_nodes.clear()
+	_doors_live.clear()
+	for f in _frames:
+		for key in (f as Dictionary).get("d", {}):
+			if _door_nodes.has(key):
+				continue
+			var dn := get_tree().root.get_node_or_null(NodePath(String(key)))
+			if dn == null or not dn.has_method("_apply_panel_pose"):
+				continue
+			_door_nodes[key] = dn
+			var pims: Array = []
+			for part in _door_parts(dn):
+				pims.append([part, (part as Node3D).physics_interpolation_mode])
+				(part as Node3D).physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+			_doors_live[key] = [dn.get("_amount"), dn.get("_latch_amount"), dn.get("_open_sign"), pims]
+
+
+func _restore_doors() -> void:
+	for key in _doors_live:
+		var dn = _door_nodes.get(key)
+		if dn == null or not is_instance_valid(dn):
+			continue
+		var st: Array = _doors_live[key]
+		dn.set("_amount", st[0])
+		dn.set("_latch_amount", st[1])
+		dn.set("_open_sign", st[2])
+		dn.call("_apply_panel_pose")
+		for pr in st[3]:
+			if is_instance_valid(pr[0]):
+				(pr[0] as Node3D).physics_interpolation_mode = pr[1]
+				(pr[0] as Node3D).reset_physics_interpolation()
+	_door_nodes.clear()
+	_doors_live.clear()
 
 
 func _bind_wheels() -> void:
@@ -1151,6 +1362,10 @@ func _stop_replay() -> void:
 				wr.transform = _wheels_live[wid]
 	_wheels_live.clear()
 	_wheel_nodes.clear()
+	_restore_doors()
+	if _vhs_layer != null and is_instance_valid(_vhs_layer):
+		_vhs_layer.queue_free()
+	_vhs_layer = null
 	for id in _standins:
 		var sn = _standins[id]
 		if is_instance_valid(sn):
@@ -1502,6 +1717,23 @@ func _apply_time(t_rel: float) -> void:
 			var xa: Transform3D = wa if wa != null else wb
 			var xb: Transform3D = wb if wb != null else wa
 			wn.transform = xa.interpolate_with(xb, w)
+
+	var da_all: Dictionary = a.get("d", {})
+	var db_all: Dictionary = b.get("d", {})
+	for key in _door_nodes:
+		var dn = _door_nodes[key]
+		if not is_instance_valid(dn):
+			continue
+		var xa: Variant = da_all.get(key)
+		var xb: Variant = db_all.get(key)
+		if xa == null and xb == null:
+			continue
+		if xa == null: xa = xb
+		if xb == null: xb = xa
+		dn.set("_amount", lerpf(float(xa[0]), float(xb[0]), w))
+		dn.set("_latch_amount", lerpf(float(xa[1]), float(xb[1]), w))
+		dn.set("_open_sign", float(xa[2]))
+		dn.call("_apply_panel_pose")
 
 	for id in _live:
 		var n := _node_for(id)
@@ -2615,6 +2847,16 @@ func _build_browser() -> void:
 	lim.add_child(_br_button("  +  ", func() -> void: _set_max_rec(_max_rec + MAX_REC_STEP)))
 	lim.add_child(_br_label("(min:sec, 1 minute steps)", 12, 0.5))
 	box.add_child(lim)
+
+	var fx := HBoxContainer.new()
+	fx.add_theme_constant_override(&"separation", 8)
+	_vhs_btn = _br_button("", func() -> void: _set_vhs(not _vhs_on))
+	_badge_btn = _br_button("", func() -> void: _set_badge_follow(not _badge_follow))
+	fx.add_child(_vhs_btn)
+	fx.add_child(_badge_btn)
+	fx.add_child(_br_label("VHS filter applies while a replay plays (V toggles it live).", 12, 0.5))
+	box.add_child(fx)
+	_sync_setting_buttons()
 
 	_br_status = _br_label("", 14, 0.8)
 	box.add_child(_br_status)
