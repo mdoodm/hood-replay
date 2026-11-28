@@ -70,7 +70,7 @@ Unrecorded NPCs and cars near the recording are shown where they are now, not wh
 they were. Rain follows your real position.
 
 ### Saved replays (beta)
-- **F5** saves the current recording (the last 60 s buffer) with an automatic name.
+- **Every recording is saved automatically** when it ends (F6 to stop, or when you press F7 or start a new recording). **F5** also saves the current buffer on demand.
   You can do this while recording or after you stop.
 - **Esc menu, Replays tile**: opens the replay browser. It lists saved replays (name,
   date, length) and has these controls:

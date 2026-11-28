@@ -139,6 +139,7 @@ var _bar_fill: ColorRect
 var _label: Label
 var _help: Label
 var _rec_cam := Transform3D.IDENTITY
+var _unsaved := false  # the live recording has not been written to disk yet
 var _rec_fov := 75.0
 var _rec_cam_ok := false
 var _base_fov := 75.0
@@ -327,10 +328,12 @@ func _toggle_record() -> void:
 	if _state == S.RECORDING:
 		_state = S.IDLE
 		print(TAG, "recording stopped: ", snappedf(_duration(), 0.1), " s, ", _frames.size(), " frames")
+		_autosave()
 		return
 	if _local_player() == null:
 		print(TAG, "no local player yet")
 		return
+	_autosave()
 	_frames.clear()
 	_meta.clear()
 	_wmeta.clear()
@@ -345,6 +348,7 @@ func _toggle_record() -> void:
 	_clear_held_cache()
 	_clock = 0.0
 	_acc = 0.0
+	_unsaved = true
 	_state = S.RECORDING
 	print(TAG, "recording (last ", KEEP_SECONDS, " s kept)")
 
@@ -776,6 +780,7 @@ func _toggle_replay() -> void:
 		return
 	if _state == S.RECORDING:
 		_state = S.IDLE
+		_autosave()
 	if _frames.size() < 2:
 		print(TAG, "nothing recorded (F6 first)")
 		return
@@ -2116,6 +2121,12 @@ func _read_info(path: String) -> Dictionary:
 	return parsed if parsed is Dictionary else {}
 
 
+func _autosave() -> void:
+	# Every recording is written to the replays folder as soon as it ends.
+	if _unsaved and not _loaded and _frames.size() >= 2 and not _saving:
+		_save_current("")
+
+
 func _save_current(label: String) -> void:
 	if _saving:
 		_notify("Still saving the previous replay...", true)
@@ -2132,6 +2143,7 @@ func _save_current(label: String) -> void:
 		path = dir.path_join("%s_%d.%s" % [base, k, SAVE_EXT])
 		k += 1
 	var info := _info_of(data, path.get_file())
+	_unsaved = _state == S.RECORDING  # keep auto-saving the rest if still recording
 	_saving = true
 	print(TAG, "saving ", snappedf(_duration(), 0.1), " s to ", ProjectSettings.globalize_path(path))
 	# Compressing and writing a minute of poses takes a moment: do it off the main thread.
@@ -2547,7 +2559,7 @@ func _refresh_browser() -> void:
 		c.queue_free()
 	var items := _list_replays()
 	if items.is_empty():
-		_br_list.add_child(_br_label("No saved replays yet. Record with F6, then press F5 or SAVE CURRENT RECORDING.", 14, 0.6))
+		_br_list.add_child(_br_label("No saved replays yet. Press F6 to record; it is saved here automatically when you stop.", 14, 0.6))
 	for info in items:
 		_br_list.add_child(_br_row(info))
 	if _br_status != null and is_instance_valid(_br_status):
