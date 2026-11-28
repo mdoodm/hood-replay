@@ -154,14 +154,10 @@ var _rec_cam := Transform3D.IDENTITY
 var _max_rec := MAX_REC_DEFAULT   # auto-stop limit in seconds (adjustable, saved in CFG_PATH)
 var _rec_layer: CanvasLayer
 var _no_player_t := 0.0
-var _rec_px := 3                  # pixel size the badge was built with
-var _badge_follow := true         # badge pixel size follows the game's Pixelation setting
 var _vhs_on := false              # VHS filter during replay (off by default)
 var _vhs_layer: CanvasLayer
 var _vhs_btn: Button
-var _badge_btn: Button
-var _rec_dot: Control
-var _rec_parts: Array = []   # [viewport, frame, inner, row, texture rect] for fitting
+var _rec_dot: Label
 var _rec_time: Label
 var _rec_val: Label               # limit readout in the browser
 var _unsaved := false  # the live recording has not been written to disk yet
@@ -350,6 +346,11 @@ func _local_player() -> Node:
 	return n if n != null and is_instance_valid(n) else null
 
 
+func _fmt_time2(secs: float) -> String:
+	var t := int(secs)
+	return "%02d:%02d" % [t / 60, t % 60]
+
+
 func _fmt_time(secs: float) -> String:
 	var t := int(secs)
 	return "%d:%02d" % [t / 60, t % 60]
@@ -359,7 +360,6 @@ func _load_settings() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(CFG_PATH) == OK:
 		_max_rec = clampf(float(cf.get_value("replay", "max_record_seconds", MAX_REC_DEFAULT)), MAX_REC_MIN, MAX_REC_MAX)
-		_badge_follow = bool(cf.get_value("replay", "badge_follow_pixelation", true))
 		_vhs_on = bool(cf.get_value("replay", "vhs_filter", false))
 
 
@@ -368,20 +368,6 @@ func _save_setting(key: String, v: Variant) -> void:
 	cf.load(CFG_PATH)
 	cf.set_value("replay", key, v)
 	cf.save(CFG_PATH)
-
-
-func _badge_px() -> int:
-	if not _badge_follow:
-		return 3
-	var gc := get_node_or_null(^"/root/GameConfig")
-	var v: Variant = gc.get("pixel_shrink") if gc != null else null
-	return clampi(int(v) if v != null else 3, 1, 8)
-
-
-func _set_badge_follow(on: bool) -> void:
-	_badge_follow = on
-	_save_setting("badge_follow_pixelation", on)
-	_sync_setting_buttons()
 
 
 func _set_vhs(on: bool) -> void:
@@ -395,8 +381,6 @@ func _set_vhs(on: bool) -> void:
 func _sync_setting_buttons() -> void:
 	if _vhs_btn != null and is_instance_valid(_vhs_btn):
 		_vhs_btn.text = "  VHS FILTER: " + ("ON" if _vhs_on else "OFF") + "  "
-	if _badge_btn != null and is_instance_valid(_badge_btn):
-		_badge_btn.text = "  BADGE PIXELS: " + ("GAME SETTING (1/%d)" % _badge_px() if _badge_follow else "FIXED") + "  "
 
 
 const VHS_SHADER := """shader_type canvas_item;
@@ -468,118 +452,54 @@ func _update_rec_hud() -> void:
 		if _rec_layer != null and is_instance_valid(_rec_layer):
 			_rec_layer.visible = false
 		return
-	if _rec_layer != null and is_instance_valid(_rec_layer) and _rec_px != _badge_px():
-		_rec_layer.queue_free()
-		_rec_layer = null
 	if _rec_layer == null or not is_instance_valid(_rec_layer):
 		_build_rec_hud()
 	_rec_layer.visible = true
 	var near_end := _max_rec - _clock < 30.0
-	_rec_dot.visible = int(Time.get_ticks_msec() / 500) % 2 == 0
-	_rec_time.text = "[%s/%s]" % [_fmt_time(_clock), _fmt_time(_max_rec)]
+	_rec_dot.modulate.a = 1.0 if int(Time.get_ticks_msec() / 500) % 2 == 0 else 0.0
+	_rec_time.text = "[%s/%s]" % [_fmt_time2(_clock), _fmt_time2(_max_rec)]
 	_rec_time.add_theme_color_override(&"font_color",
 		Color(1.0, 0.35, 0.3) if near_end else Color(0.92, 0.92, 0.92))
 
 
 func _build_rec_hud() -> void:
-	# Drawn at a tiny resolution in a SubViewport and blown up with nearest-neighbour
-	# filtering, so it looks like a low-res PS2-era overlay. Design size 160x20 at 3x;
-	# the real pixel size follows the game's Pixelation setting.
-	var px := _badge_px()
-	_rec_px = px
-	var design := Vector2(160, 20)
-	var vsize := Vector2i(ceili(design.x * 3.0 / px), ceili(design.y * 3.0 / px))
 	_rec_layer = CanvasLayer.new()
 	_rec_layer.name = "ReplayRecHud"
 	_rec_layer.layer = 100
 	_rec_layer.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(_rec_layer)
-	var vp := SubViewport.new()
-	vp.size = vsize
-	vp.transparent_bg = true
-	vp.disable_3d = true
-	vp.canvas_transform = Transform2D().scaled(Vector2.ONE * 3.0 / px)
-	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
-	_rec_layer.add_child(vp)
-	var frame := ColorRect.new()   # hard 1 px light frame
-	frame.color = Color(0.9, 0.9, 0.95, 0.9)
-	frame.size = design
-	vp.add_child(frame)
-	var inner := ColorRect.new()
-	inner.color = Color(0.0, 0.0, 0.1, 0.8)
-	inner.position = Vector2(1, 1)
-	inner.size = design - Vector2(2, 2)
-	vp.add_child(inner)
-	var row := HBoxContainer.new()
-	row.position = Vector2(6, 0)
-	row.size = Vector2(design.x - 12.0, design.y)
-	row.alignment = BoxContainer.ALIGNMENT_BEGIN
-	row.add_theme_constant_override(&"separation", 6)
-	vp.add_child(row)
-	var dot_box := CenterContainer.new()
-	_rec_dot = ColorRect.new()
-	_rec_dot.color = Color(1.0, 0.1, 0.1)
-	_rec_dot.custom_minimum_size = Vector2(8, 8)
-	dot_box.add_child(_rec_dot)
-	row.add_child(dot_box)
-	row.add_child(_pixel_label("REC", 8, Color(1, 1, 1)))
-	_rec_time = _pixel_label("[0:00/0:00]", 8, Color(0.9, 0.95, 1.0))
-	row.add_child(_rec_time)
-	var tr := TextureRect.new()
-	tr.texture = vp.get_texture()
-	tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	tr.stretch_mode = TextureRect.STRETCH_SCALE
-	tr.size = Vector2(vsize * px)
-	tr.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	tr.offset_left = -float(vsize.x * px) - 24.0
-	tr.offset_right = -24.0
-	tr.offset_top = 20.0
-	tr.offset_bottom = 20.0 + float(vsize.y * px)
-	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_rec_layer.add_child(tr)
-	_rec_parts = [vp, frame, inner, row, tr]
-	_fit_rec_hud.call_deferred()
+	var box := HBoxContainer.new()
+	box.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	box.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	box.offset_right = -28
+	box.offset_top = 22
+	box.add_theme_constant_override(&"separation", 10)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rec_layer.add_child(box)
+	_rec_dot = _rec_badge("\u25CF", 30, Color(0.95, 0.1, 0.1))
+	_rec_dot.custom_minimum_size = Vector2(30, 0)   # fixed slot: blinking must not move the text
+	box.add_child(_rec_dot)
+	box.add_child(_rec_badge("REC", 26, Color(0.95, 0.95, 0.95)))
+	_rec_time = _rec_badge("[00:00/00:00]", 26, Color(0.92, 0.92, 0.92))
+	_rec_time.custom_minimum_size = Vector2(230, 0)  # fixed width so the digits don't shift the badge
+	box.add_child(_rec_time)
 
 
-# Size the badge to its text, so nothing is clipped whatever the font metrics are.
-func _fit_rec_hud() -> void:
-	if _rec_parts.size() < 5 or not is_instance_valid(_rec_parts[0]):
-		return
-	var px := _rec_px
-	var m: Vector2 = (_rec_parts[3] as Control).get_combined_minimum_size()
-	var design := Vector2(m.x + 16.0, maxf(m.y + 6.0, 16.0))
-	var vsize := Vector2i(ceili(design.x * 3.0 / px), ceili(design.y * 3.0 / px))
-	(_rec_parts[0] as SubViewport).size = vsize
-	(_rec_parts[1] as Control).size = design
-	(_rec_parts[2] as Control).size = design - Vector2(2, 2)
-	var row := _rec_parts[3] as Control
-	row.position = Vector2(8, 0)
-	row.size = Vector2(design.x - 16.0, design.y)
-	var tr := _rec_parts[4] as Control
-	tr.size = Vector2(vsize * px)
-	tr.offset_left = -float(vsize.x * px) - 24.0
-	tr.offset_right = -24.0
-	tr.offset_top = 20.0
-	tr.offset_bottom = 20.0 + float(vsize.y * px)
-
-
-func _pixel_label(text: String, size: int, col: Color) -> Label:
+func _rec_badge(text: String, size: int, col: Color) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	var f := load("res://fonts/ari-w9500-bold.ttf") as FontFile
-	if f != null:
-		f = f.duplicate() as FontFile
-		f.antialiasing = TextServer.FONT_ANTIALIASING_NONE
-		f.hinting = TextServer.HINTING_NONE
-		f.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
-		l.add_theme_font_override(&"font", f)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var f := SystemFont.new()
+	f.font_names = PackedStringArray(["Courier New", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
+	f.font_weight = 700
+	l.add_theme_font_override(&"font", f)
 	l.add_theme_font_size_override(&"font_size", size)
 	l.add_theme_color_override(&"font_color", col)
-	l.add_theme_color_override(&"font_shadow_color", Color(0.0, 0.0, 0.0, 1.0))
-	l.add_theme_constant_override(&"shadow_offset_x", 1)
-	l.add_theme_constant_override(&"shadow_offset_y", 1)
+	l.add_theme_color_override(&"font_shadow_color", Color(1.0, 0.0, 0.1, 0.55))  # red/blue smear
+	l.add_theme_constant_override(&"shadow_offset_x", 3)
+	l.add_theme_constant_override(&"shadow_offset_y", 0)
+	l.add_theme_color_override(&"font_outline_color", Color(0, 0, 0, 0.9))
+	l.add_theme_constant_override(&"outline_size", 4)
 	return l
 
 
@@ -2921,9 +2841,7 @@ func _build_browser() -> void:
 	var fx := HBoxContainer.new()
 	fx.add_theme_constant_override(&"separation", 8)
 	_vhs_btn = _br_button("", func() -> void: _set_vhs(not _vhs_on))
-	_badge_btn = _br_button("", func() -> void: _set_badge_follow(not _badge_follow))
 	fx.add_child(_vhs_btn)
-	fx.add_child(_badge_btn)
 	fx.add_child(_br_label("VHS filter applies while a replay plays (V toggles it live).", 12, 0.5))
 	box.add_child(fx)
 	_sync_setting_buttons()
