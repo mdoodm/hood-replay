@@ -153,6 +153,7 @@ var _help: Label
 var _rec_cam := Transform3D.IDENTITY
 var _max_rec := MAX_REC_DEFAULT   # auto-stop limit in seconds (adjustable, saved in CFG_PATH)
 var _rec_layer: CanvasLayer
+var _no_player_t := 0.0
 var _rec_px := 3                  # pixel size the badge was built with
 var _badge_follow := true         # badge pixel size follows the game's Pixelation setting
 var _vhs_on := false              # VHS filter during replay (off by default)
@@ -160,6 +161,7 @@ var _vhs_layer: CanvasLayer
 var _vhs_btn: Button
 var _badge_btn: Button
 var _rec_dot: Control
+var _rec_parts: Array = []   # [viewport, frame, inner, row, texture rect] for fitting
 var _rec_time: Label
 var _rec_val: Label               # limit readout in the browser
 var _unsaved := false  # the live recording has not been written to disk yet
@@ -521,8 +523,8 @@ func _build_rec_hud() -> void:
 	_rec_dot.custom_minimum_size = Vector2(8, 8)
 	dot_box.add_child(_rec_dot)
 	row.add_child(dot_box)
-	row.add_child(_pixel_label("REC", 12, Color(1, 1, 1)))
-	_rec_time = _pixel_label("[0:00/0:00]", 12, Color(0.9, 0.95, 1.0))
+	row.add_child(_pixel_label("REC", 8, Color(1, 1, 1)))
+	_rec_time = _pixel_label("[0:00/0:00]", 8, Color(0.9, 0.95, 1.0))
 	row.add_child(_rec_time)
 	var tr := TextureRect.new()
 	tr.texture = vp.get_texture()
@@ -536,6 +538,30 @@ func _build_rec_hud() -> void:
 	tr.offset_bottom = 20.0 + float(vsize.y * px)
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_rec_layer.add_child(tr)
+	_rec_parts = [vp, frame, inner, row, tr]
+	_fit_rec_hud.call_deferred()
+
+
+# Size the badge to its text, so nothing is clipped whatever the font metrics are.
+func _fit_rec_hud() -> void:
+	if _rec_parts.size() < 5 or not is_instance_valid(_rec_parts[0]):
+		return
+	var px := _rec_px
+	var m: Vector2 = (_rec_parts[3] as Control).get_combined_minimum_size()
+	var design := Vector2(m.x + 16.0, maxf(m.y + 6.0, 16.0))
+	var vsize := Vector2i(ceili(design.x * 3.0 / px), ceili(design.y * 3.0 / px))
+	(_rec_parts[0] as SubViewport).size = vsize
+	(_rec_parts[1] as Control).size = design
+	(_rec_parts[2] as Control).size = design - Vector2(2, 2)
+	var row := _rec_parts[3] as Control
+	row.position = Vector2(8, 0)
+	row.size = Vector2(design.x - 16.0, design.y)
+	var tr := _rec_parts[4] as Control
+	tr.size = Vector2(vsize * px)
+	tr.offset_left = -float(vsize.x * px) - 24.0
+	tr.offset_right = -24.0
+	tr.offset_top = 20.0
+	tr.offset_bottom = 20.0 + float(vsize.y * px)
 
 
 func _pixel_label(text: String, size: int, col: Color) -> Label:
@@ -596,6 +622,15 @@ func _process(delta: float) -> void:
 		_scan_step()
 		_poll_pooled()
 		_clock += delta
+		if _local_player() == null:
+			_no_player_t += delta
+			if _no_player_t > 1.5:
+				_no_player_t = 0.0
+				_toggle_record()  # left the session: stop and save what was recorded
+				_notify("Recording stopped: you left the game. It was saved.", true)
+				return
+		else:
+			_no_player_t = 0.0
 		if _clock >= _max_rec:
 			_toggle_record()  # stops and auto-saves
 			_notify("Recording stopped at the %s limit. It was saved." % _fmt_time(_max_rec), true)
