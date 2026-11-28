@@ -142,7 +142,8 @@ var _orbit_dist := 3.0
 var _target_id := 0
 var _mount: Node3D
 var _mount_t := 0.0
-const FP_FORWARD := 0.0 # metres the first-person camera sits in front of the eye point
+const FP_FORWARD := 0.08 # metres the first-person view sits in front of the game camera (toward the gun)
+var _fp_hid_standin := false
 var _pos_adj := {2: Vector3.ZERO, 3: Vector3.ZERO, 5: Vector3.ZERO}
 var _rot_adj := {2: Vector3.ZERO, 3: Vector3.ZERO, 5: Vector3.ZERO}
 var _layer: CanvasLayer
@@ -2088,8 +2089,10 @@ func _first_person(tgt: Node3D) -> void:
 		# Real first-person view: hide the player's body, and bring the game's own
 		# first-person arms / weapon (children of the real camera) to the recorded view.
 		_set_fp_view(true)
+		# The arms stay exactly where the game drew them; only the replay camera is nudged
+		# (Shift/Ctrl + arrows, PgUp/PgDn), so the view can move relative to the gun.
 		if _real_cam != null and is_instance_valid(_real_cam):
-			_real_cam.global_transform = _cam.global_transform
+			_real_cam.global_transform = _rec_cam
 		return
 	_set_fp_view(false)
 	# Other characters: approximate from the head bone, facing their body direction.
@@ -2111,6 +2114,16 @@ func _set_fp_view(on: bool) -> void:
 	var body := _player.get("body_visual") as Node3D
 	if body != null:
 		body.visible = (not on) and not _loaded
+	# A stand-in of the recorded player (saved replay, or a freed body) would draw a second
+	# pair of hands next to the first-person arms.
+	var sn: Variant = _standins.get(_rec_player_id) if _rec_player_id != 0 else null
+	if sn is Node3D and is_instance_valid(sn):
+		if on:
+			(sn as Node3D).visible = false
+			_fp_hid_standin = true
+		elif _fp_hid_standin:
+			(sn as Node3D).visible = true
+			_fp_hid_standin = false
 	if _real_cam != null and is_instance_valid(_real_cam):
 		_real_cam.visible = on
 
