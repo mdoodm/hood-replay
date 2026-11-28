@@ -166,6 +166,10 @@ var _play_text: Label
 var _play_btn: Button
 var _vhs_layer: CanvasLayer
 var _vhs_btn: Button
+var _vhs_mat: ShaderMaterial
+var _vhs_amt := {"shake": 1.0, "smear": 1.0, "noise": 1.0, "scan": 1.0}  # 0 to 2, 1 = default look
+var _vhs_vals := {}
+var _vhs_sliders := {}
 var _rec_dot: Label
 var _rec_time: Label
 var _rec_val: Label               # limit readout in the browser
@@ -379,6 +383,8 @@ func _load_settings() -> void:
 		_max_rec = clampf(float(cf.get_value("replay", "max_record_seconds", MAX_REC_DEFAULT)), MAX_REC_MIN, MAX_REC_MAX)
 		_vhs_mode = clampi(int(cf.get_value("replay", "vhs_mode", 2 if bool(cf.get_value("replay", "vhs_filter", false)) else 0)), 0, 2)
 		_play_badge = bool(cf.get_value("replay", "playback_badge", true))
+		for k in _vhs_amt:
+			_vhs_amt[k] = clampf(float(cf.get_value("replay", "vhs_" + k, 1.0)), 0.0, 2.0)
 
 
 func _save_setting(key: String, v: Variant) -> void:
@@ -396,6 +402,20 @@ func _set_vhs_mode(m: int) -> void:
 	_save_setting("vhs_mode", m)
 	_sync_setting_buttons()
 	_apply_vhs()
+
+
+func _set_vhs_amt(k: String, v: float) -> void:
+	_vhs_amt[k] = clampf(v, 0.0, 2.0)
+	_save_setting("vhs_" + k, _vhs_amt[k])
+	_push_vhs_params()
+	if _vhs_vals.has(k) and is_instance_valid(_vhs_vals[k]):
+		_vhs_vals[k].text = "%d%%" % roundi(_vhs_amt[k] * 100.0)
+
+
+func _push_vhs_params() -> void:
+	if _vhs_mat != null:
+		for k in _vhs_amt:
+			_vhs_mat.set_shader_parameter(k, _vhs_amt[k])
 
 
 func _set_play_badge(on: bool) -> void:
@@ -483,24 +503,29 @@ func _update_play_badge() -> void:
 
 const VHS_SHADER := """shader_type canvas_item;
 uniform sampler2D scr : hint_screen_texture, filter_linear, repeat_disable;
+uniform float shake = 1.0;
+uniform float smear = 1.0;
+uniform float noise = 1.0;
+uniform float scan = 1.0;
 float h(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void fragment() {
 	vec2 uv = SCREEN_UV;
 	float res_y = 1.0 / SCREEN_PIXEL_SIZE.y;
 	float t = TIME;
 	float line = floor(uv.y * 240.0);
-	uv.x += (h(vec2(line, floor(t * 18.0))) - 0.5) * 0.0018;
+	uv.x += (h(vec2(line, floor(t * 18.0))) - 0.5) * 0.0018 * shake;
 	float bar = fract(t * 0.09);
 	float g = smoothstep(0.035, 0.0, abs(uv.y - bar));
-	uv.x += g * 0.012 * sin(uv.y * 180.0 + t * 30.0);
-	float ca = 0.0028 + g * 0.006;
+	uv.x += g * 0.012 * shake * sin(uv.y * 180.0 + t * 30.0);
+	float ca = (0.0028 + g * 0.006) * smear;
 	vec3 c;
 	c.r = texture(scr, uv + vec2(ca, 0.0)).r;
 	c.g = texture(scr, uv).g;
 	c.b = texture(scr, uv - vec2(ca, 0.0)).b;
-	float scan = 0.9 + 0.1 * sin(uv.y * res_y * 3.14159);
-	c *= scan;
-	c += (h(uv * vec2(900.0, res_y) + t) - 0.5) * 0.11;
+	c.r = mix(c.r, texture(scr, uv + vec2(ca * 4.0, 0.0)).r, clamp(smear, 0.0, 2.0) * 0.25);
+	float sc = 1.0 - 0.1 * scan * (0.5 - 0.5 * cos(uv.y * res_y * 6.28318));
+	c *= sc;
+	c += (h(uv * vec2(900.0, res_y) + t) - 0.5) * 0.11 * noise;
 	float l = dot(c, vec3(0.299, 0.587, 0.114));
 	c = mix(vec3(l), c, 0.8) * vec3(1.03, 1.0, 0.94);
 	c += g * 0.06;
@@ -534,6 +559,8 @@ func _apply_vhs() -> void:
 	var m := ShaderMaterial.new()
 	m.shader = sh
 	r.material = m
+	_vhs_mat = m
+	_push_vhs_params()
 	_vhs_layer.add_child(r)
 
 
@@ -3025,6 +3052,37 @@ func _build_browser() -> void:
 	lim.add_child(_br_button("  +  ", func() -> void: _set_max_rec(_max_rec + MAX_REC_STEP)))
 	lim.add_child(_br_label("(min:sec, 1 minute steps)", 12, 0.5))
 	box.add_child(lim)
+
+	var tune := VBoxContainer.new()
+	tune.add_theme_constant_override(&"separation", 4)
+	tune.add_child(_br_label("VHS filter strength (100% = default look, 0% = off)", 13, 0.8))
+	for row in [["shake", "Screen shake / jitter"], ["smear", "RGB colour smear"], ["noise", "Grain / static"], ["scan", "Scanlines"]]:
+		var k: String = row[0]
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override(&"separation", 8)
+		var nm := _br_label(row[1], 14)
+		nm.custom_minimum_size = Vector2(190, 0)
+		hb.add_child(nm)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 2.0
+		sl.step = 0.05
+		sl.value = _vhs_amt[k]
+		sl.custom_minimum_size = Vector2(260, 24)
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hb.add_child(sl)
+		var vl := _br_label("%d%%" % roundi(_vhs_amt[k] * 100.0), 14)
+		vl.custom_minimum_size = Vector2(56, 0)
+		_vhs_vals[k] = vl
+		_vhs_sliders[k] = sl
+		sl.value_changed.connect(func(v: float) -> void: _set_vhs_amt(k, v))
+		hb.add_child(vl)
+		tune.add_child(hb)
+	tune.add_child(_br_button("  RESET VHS LOOK  ", func() -> void:
+		for k2 in _vhs_sliders:
+			if is_instance_valid(_vhs_sliders[k2]):
+				_vhs_sliders[k2].value = 1.0))
+	box.add_child(tune)
 
 	var fx := HBoxContainer.new()
 	fx.add_theme_constant_override(&"separation", 8)
