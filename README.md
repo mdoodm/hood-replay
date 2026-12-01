@@ -1,6 +1,6 @@
 # HOOD: gun camera and instant replay
 
-> **Beta: v1.1.0-beta1.** This branch adds saved replays, a replay browser in the Esc menu
+> **Beta: v1.1.0-beta2.** This branch adds saved replays, a replay browser in the Esc menu
 > and a fix for the area around a recording disappearing when you replay from far away.
 > It has not been tested in game as much as v1.0.1. Report problems with the log
 > (`logs/godot.log`, lines starting with `[Replay]`). For the stable release, use v1.0.1.
@@ -116,7 +116,7 @@ Known limits:
 2. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there.
 3. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder.
 4. Start the game. The log (`logs/godot.log` in the user data folder) should show
-   `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta1`. Once you are in a
+   `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta2`. Once you are in a
    game, it should also show `[Replay] Replays button added to the pause menu`.
    If the game changes its menu, the mod adds a plain button or logs that it couldn't,
    and F5 still saves.

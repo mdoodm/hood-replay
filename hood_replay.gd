@@ -28,7 +28,7 @@ extends Node
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta1"
+const VERSION := "1.1.0-beta2"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
