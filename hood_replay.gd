@@ -178,22 +178,125 @@ var _rec_fov := 75.0
 var _rec_cam_ok := false
 var _base_fov := 75.0
 
-const HELP_TEXT := """REPLAY CONTROLS   (F4 hide / show this)
-Space  pause / play        Left / Right  scrub 2 s
-Home / End  start / end    [ / ]  slower / faster
-1  free-fly (WASD, Q/E, mouse, wheel speed, Shift fast)
-2  gun cam forward        3  gun cam looking back
-4  orbit (mouse, wheel)   5  first person   T  next target
-Shift + arrows / PgUp PgDn  move gun cam
-Ctrl + arrows / PgUp PgDn   rotate / roll gun cam
-F10 print offsets   F11 reset   H timeline bar   V filter   P play icon   F2 filter mode
-Esc / F7  exit replay"""
+# Rebindable keys: [id, label, default]. Free-fly (WASD, Q/E), PgUp/PgDn, arrows with
+# Shift/Ctrl, Esc and the gun cam's F8/F9 stay fixed.
+const KEY_ACTIONS := [
+	["record", "Record on/off", KEY_F6], ["replay", "Replay on/off", KEY_F7],
+	["save", "Save recording", KEY_F5], ["vhs", "VHS mode", KEY_F2],
+	["pause", "Pause / play", KEY_SPACE], ["back", "Scrub back", KEY_LEFT],
+	["fwd", "Scrub forward", KEY_RIGHT], ["start", "Jump to start", KEY_HOME],
+	["end", "Jump to end", KEY_END], ["slower", "Slower", KEY_BRACKETLEFT],
+	["faster", "Faster", KEY_BRACKETRIGHT], ["mode1", "Free camera", KEY_1],
+	["mode2", "Gun cam forward", KEY_2], ["mode3", "Gun cam back", KEY_3],
+	["mode4", "Orbit camera", KEY_4], ["mode5", "First person", KEY_5],
+	["target", "Next target", KEY_T], ["help", "Help panel", KEY_F4],
+	["timeline", "Timeline bar", KEY_H], ["vhs_skip", "VHS off (replay)", KEY_V],
+	["badge", "Play badge", KEY_P], ["offsets", "Print cam offsets", KEY_F10],
+	["reset", "Reset cam offsets", KEY_F11],
+]
+const KEY_RESERVED := [KEY_ESCAPE, KEY_W, KEY_A, KEY_S, KEY_D, KEY_Q, KEY_E, KEY_PAGEUP,
+	KEY_PAGEDOWN, KEY_F8, KEY_F9, KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META, KEY_UP, KEY_DOWN]
+var _keys := {}          # action id -> keycode
+var _key_map := {}       # keycode -> action id
+var _key_btns := {}
+var _key_box: Control
+var _key_toggle: Button
+var _rebind_id := ""
+
+
+func _keys_default() -> void:
+	for a in KEY_ACTIONS:
+		_keys[a[0]] = a[2]
+	_rebuild_key_map()
+
+
+func _rebuild_key_map() -> void:
+	_key_map.clear()
+	for id in _keys:
+		_key_map[_keys[id]] = id
+
+
+func _kn(id: String) -> String:
+	return OS.get_keycode_string(_keys[id])
+
+
+func _help_text() -> String:
+	return ("REPLAY CONTROLS   (%s hide / show this)\n%s  pause / play        %s / %s  scrub 2 s\n"
+		+ "%s / %s  start / end    %s / %s  slower / faster\n"
+		+ "%s  free-fly (WASD, Q/E, mouse, wheel speed, Shift fast)\n"
+		+ "%s  gun cam forward        %s  gun cam looking back\n"
+		+ "%s  orbit (mouse, wheel)   %s  first person   %s  next target\n"
+		+ "Shift + arrows / PgUp PgDn  move gun cam\n"
+		+ "Ctrl + arrows / PgUp PgDn   rotate / roll gun cam\n"
+		+ "%s print offsets   %s reset   %s timeline bar   %s filter   %s play icon   %s filter mode\n"
+		+ "Esc / %s  exit replay") % [_kn("help"), _kn("pause"), _kn("back"), _kn("fwd"),
+		_kn("start"), _kn("end"), _kn("slower"), _kn("faster"), _kn("mode1"), _kn("mode2"),
+		_kn("mode3"), _kn("mode4"), _kn("mode5"), _kn("target"), _kn("offsets"), _kn("reset"),
+		_kn("timeline"), _kn("vhs_skip"), _kn("badge"), _kn("vhs"), _kn("replay")]
+
+
+func _begin_rebind(id: String) -> void:
+	_rebind_id = id
+	_sync_key_buttons()
+	_br_msg("Press the new key for \"%s\"  (Esc cancels)" % _key_label(id))
+
+
+func _key_label(id: String) -> String:
+	for a in KEY_ACTIONS:
+		if a[0] == id:
+			return a[1]
+	return id
+
+
+func _br_msg(msg: String) -> void:
+	if _br_status != null and is_instance_valid(_br_status):
+		_br_status.text = msg
+
+
+func _finish_rebind(code: Key) -> void:
+	var id := _rebind_id
+	_rebind_id = ""
+	if code == KEY_ESCAPE:
+		_br_msg("Cancelled")
+	elif KEY_RESERVED.has(code):
+		_br_msg("%s is reserved (free camera, gun cam or Esc). Pick another key." % OS.get_keycode_string(code))
+	else:
+		var other: String = _key_map.get(code, "")
+		if other != "" and other != id:
+			_keys[other] = _keys[id]   # swap so no key does two things
+			_save_setting("key_" + other, _keys[other])
+		_keys[id] = code
+		_save_setting("key_" + id, code)
+		_rebuild_key_map()
+		_br_msg("%s is now %s" % [_key_label(id), OS.get_keycode_string(code)])
+		if _help != null and is_instance_valid(_help):
+			_help.text = _help_text()
+	_sync_key_buttons()
+
+
+func _reset_keys() -> void:
+	_rebind_id = ""
+	_keys_default()
+	for a in KEY_ACTIONS:
+		_save_setting("key_" + a[0], a[2])
+	if _help != null and is_instance_valid(_help):
+		_help.text = _help_text()
+	_sync_key_buttons()
+	_br_msg("Keys reset to defaults")
+
+
+func _sync_key_buttons() -> void:
+	for id in _key_btns:
+		var b: Button = _key_btns[id]
+		if is_instance_valid(b):
+			b.text = "press a key..." if id == _rebind_id else OS.get_keycode_string(_keys[id])
 
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	process_priority = 1000  # run after the game's own _process so we read final poses
 	get_tree().node_added.connect(_on_node_added)
+	_keys_default()
 	_load_settings()
 	_apply_vhs.call_deferred()
 	print(TAG, "loaded v", VERSION, ". F6 record, F7 replay, F5 save replay, Esc menu -> Replays")
@@ -260,6 +363,12 @@ func _poll_pooled() -> void:
 # ------------------------------------------------------------------ input
 
 func _input(event: InputEvent) -> void:
+	if _rebind_id != "" and event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]:
+			return
+		get_viewport().set_input_as_handled()
+		_finish_rebind(event.keycode)
+		return
 	if _browser_open():
 		# The browser sits on top of the pause menu: Esc closes the browser only.
 		if event is InputEventKey and event.pressed and not event.echo \
@@ -268,19 +377,22 @@ func _input(event: InputEvent) -> void:
 			_close_browser(true)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_F5:
+		var act: String = _key_map.get(event.keycode, "")
+		if _state != S.REPLAY and get_viewport().gui_get_focus_owner() is LineEdit:
+			return   # typing in a text box
+		match act:
+			"save":
 				if _state != S.REPLAY:
 					_save_current("")
 				return
-			KEY_F2:
+			"vhs":
 				_set_vhs_mode((_vhs_mode + 1) % 3)
 				_notify("VHS filter: " + VHS_NAMES[_vhs_mode])
 				return
-			KEY_F6:
+			"record":
 				_toggle_record()
 				return
-			KEY_F7:
+			"replay":
 				_toggle_replay()
 				return
 		if _state == S.REPLAY:
@@ -289,7 +401,7 @@ func _input(event: InputEvent) -> void:
 			if event.keycode == KEY_ESCAPE:
 				_stop_replay()
 				return
-			_replay_key(event)
+			_replay_key(event, act)
 	elif event is InputEventMouseMotion and _state == S.REPLAY:
 		var looking: bool = Input.mouse_mode == Input.MOUSE_MODE_CAPTURED \
 			or Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
@@ -315,46 +427,46 @@ func _wheel(dir: float) -> void:
 		_free_speed = clampf(_free_speed * (0.85 if dir < 0.0 else 1.18), 0.5, 60.0)
 
 
-func _replay_key(event: InputEventKey) -> void:
+func _replay_key(event: InputEventKey, act: String) -> void:
 	var dur := _duration()
-	match event.keycode:
-		KEY_SPACE:
+	match act:
+		"pause":
 			_playing = not _playing
 			if _playing and _t >= dur:
 				_t = 0.0
-		KEY_LEFT:
+		"back":
 			if not event.shift_pressed and not event.ctrl_pressed:
 				_t = clampf(_t - 2.0, 0.0, dur)
-		KEY_RIGHT:
+		"fwd":
 			if not event.shift_pressed and not event.ctrl_pressed:
 				_t = clampf(_t + 2.0, 0.0, dur)
-		KEY_HOME:
+		"start":
 			_t = 0.0
-		KEY_END:
+		"end":
 			_t = dur
-		KEY_BRACKETLEFT:
+		"slower":
 			_speed = maxf(0.125, _speed * 0.5)
-		KEY_BRACKETRIGHT:
+		"faster":
 			_speed = minf(4.0, _speed * 2.0)
-		KEY_1, KEY_2, KEY_3, KEY_4, KEY_5:
-			_set_mode(event.keycode - KEY_0)
-		KEY_T:
+		"mode1", "mode2", "mode3", "mode4", "mode5":
+			_set_mode(int(act.substr(4)))
+		"target":
 			_next_target()
-		KEY_F4:
+		"help":
 			if _help != null:
 				_help.visible = not _help.visible
-		KEY_V:
+		"vhs_skip":
 			_vhs_skip = not _vhs_skip
 			_notify("VHS filter " + ("off" if _vhs_skip else "on") + " for this replay")
-		KEY_P:
+		"badge":
 			_set_play_badge(not _play_badge)
-		KEY_H:
+		"timeline":
 			if _layer != null:
 				_layer.visible = not _layer.visible
-		KEY_F10:
+		"offsets":
 			if _pos_adj.has(_mode):
 				print(TAG, "mode ", _mode, " pos adj=", _pos_adj[_mode], " rot adj=", _rot_adj[_mode])
-		KEY_F11:
+		"reset":
 			if _pos_adj.has(_mode):
 				_pos_adj[_mode] = Vector3.ZERO
 				_rot_adj[_mode] = Vector3.ZERO
@@ -383,6 +495,11 @@ func _load_settings() -> void:
 		_max_rec = clampf(float(cf.get_value("replay", "max_record_seconds", MAX_REC_DEFAULT)), MAX_REC_MIN, MAX_REC_MAX)
 		_vhs_mode = clampi(int(cf.get_value("replay", "vhs_mode", 2 if bool(cf.get_value("replay", "vhs_filter", false)) else 0)), 0, 2)
 		_play_badge = bool(cf.get_value("replay", "playback_badge", true))
+		for a in KEY_ACTIONS:
+			var kc := int(cf.get_value("replay", "key_" + a[0], a[2]))
+			if kc > 0 and not KEY_RESERVED.has(kc):
+				_keys[a[0]] = kc
+		_rebuild_key_map()
 		for k in _vhs_amt:
 			_vhs_amt[k] = clampf(float(cf.get_value("replay", "vhs_" + k, 1.0)), 0.0, 2.0)
 
@@ -2262,7 +2379,7 @@ func _build_overlay() -> void:
 	_label.add_theme_constant_override(&"outline_size", 4)
 	root.add_child(_label)
 	_help = Label.new()
-	_help.text = HELP_TEXT
+	_help.text = _help_text()
 	_help.position = Vector2(16, 16)
 	_help.add_theme_color_override(&"font_outline_color", Color.BLACK)
 	_help.add_theme_constant_override(&"outline_size", 4)
@@ -2963,6 +3080,10 @@ func _close_browser(back_to_menu: bool) -> void:
 	_br_layer = null
 	_br_list = null
 	_br_status = null
+	_rebind_id = ""
+	_key_box = null
+	_key_toggle = null
+	_key_btns.clear()
 	if _br_pause != null and is_instance_valid(_br_pause):
 		_br_pause.visible = true
 	_br_pause = null
@@ -3093,6 +3214,37 @@ func _build_browser() -> void:
 	fx.add_child(_br_label("F2 cycles the filter; P toggles the icon in a replay", 12, 0.5))
 	box.add_child(fx)
 	_sync_setting_buttons()
+
+	_key_toggle = _br_button("  KEY BINDINGS  (click to show)  ", func() -> void:
+		_key_box.visible = not _key_box.visible
+		_key_toggle.text = "  KEY BINDINGS  (click to hide)  " if _key_box.visible else "  KEY BINDINGS  (click to show)  ")
+	box.add_child(_key_toggle)
+	var kv := VBoxContainer.new()
+	kv.visible = false
+	kv.add_theme_constant_override(&"separation", 6)
+	_key_box = kv
+	var kg := GridContainer.new()
+	kg.columns = 6
+	kg.add_theme_constant_override(&"h_separation", 10)
+	kg.add_theme_constant_override(&"v_separation", 4)
+	_key_btns.clear()
+	for a in KEY_ACTIONS:
+		var aid: String = a[0]
+		var kl := _br_label(a[1], 13, 0.85)
+		kl.custom_minimum_size = Vector2(130, 0)
+		kg.add_child(kl)
+		var kb := _br_button("", func() -> void: _begin_rebind(aid))
+		kb.custom_minimum_size = Vector2(110, 30)
+		_key_btns[aid] = kb
+		kg.add_child(kb)
+	kv.add_child(kg)
+	var kr := HBoxContainer.new()
+	kr.add_theme_constant_override(&"separation", 8)
+	kr.add_child(_br_button("  RESET KEYS TO DEFAULT  ", func() -> void: _reset_keys()))
+	kr.add_child(_br_label("Click a key, then press the new one. Free camera WASD/Q/E and Shift/Ctrl+arrows stay fixed.", 12, 0.5))
+	kv.add_child(kr)
+	box.add_child(kv)
+	_sync_key_buttons()
 
 	_br_status = _br_label("", 14, 0.8)
 	box.add_child(_br_status)

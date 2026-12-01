@@ -75,6 +75,7 @@ they were. Rain follows your real position.
 - **Auto-stop:** a recording stops and saves itself after 5:00 by default, in case you forget it. Change the limit (1:00 to 30:00) in Esc, Replays. It is stored in `user://hood_replay.cfg`. A red blinking **REC [time/limit]** badge shows in the top right while recording.
 - **VHS filter:** a full-screen effect (scanlines, colour smear, noise, tracking glitch). Three modes, cycled with **F2** or in Esc, Replays: **off** (default), **recording / replay** (on while you record and while a replay plays) and **always** (gameplay too). **V** turns it off for the current replay. Four sliders in Esc, Replays (0% to 200%) tune it: screen shake/jitter, RGB colour smear, grain and scanlines. They apply live and are saved in `user://hood_replay.cfg`.
 - **Playback badge:** during a replay, a play or pause icon with `PLAY [time/total]` (and the speed when it isn't 1x) shows in the top right. Turn it off with **P** or in Esc, Replays.
+- **Rebindable keys:** in Esc, Replays, click **Key bindings**, click a key and press the new one. Record, replay, save, VHS, pause, scrub, speed, camera modes, target and the rest can all be changed. A key that is already used is swapped. Free camera WASD/Q/E, Shift/Ctrl+arrows, Esc and the gun cam keys stay fixed. Saved in `user://hood_replay.cfg`. The key tables above show the defaults.
 - World doors (apartment, shop, garage) now open and close during replays.
 - **Esc menu, Replays tile**: opens the replay browser. It lists saved replays (name,
   date, length) and has these controls:
