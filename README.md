@@ -1,130 +1,150 @@
-# HOOD: gun camera and instant replay
+<p align="center">
+  <img src="assets/screenshot-rec-vhs.jpg" alt="HOOD first-person view with the VHS filter on: scanlines and colour smear, and a red REC 00:02/05:00 badge in the top right" width="100%">
+</p>
 
-> **Beta: v1.1.0-beta2.** This branch adds saved replays, a replay browser in the Esc menu
-> and a fix for the area around a recording disappearing when you replay from far away.
-> It has not been tested in game as much as v1.0.1. Report problems with the log
-> (`logs/godot.log`, lines starting with `[Replay]`). For the stable release, use v1.0.1.
+Watch your fights back from any angle, save every recording, and give it a VHS camcorder look. Single-player and visual only.
 
-Two client-side, visual-only GDScript mods for the Steam game **HOOD** (full release, build 0.14.13; the Playtest build also works)
-(Godot 4.7). They are single-player tools. They don't change gameplay, saves or the
-network protocol.
+<a href="https://github.com/mdoodm/hood-replay/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mdoodm/hood-replay?include_prereleases&label=release&color=d95fc8&labelColor=1a1e28"></a>
+<img alt="HOOD 0.14.13" src="https://img.shields.io/badge/HOOD-0.14.13-e9e6df?labelColor=1a1e28">
+<img alt="Godot 4.7" src="https://img.shields.io/badge/Godot-4.7-e9e6df?labelColor=1a1e28">
+<img alt="Visual only" src="https://img.shields.io/badge/gameplay-unchanged-e9e6df?labelColor=1a1e28">
 
-This repo contains only my own scripts. It has no game files, assets or decompiled code.
+**[Download the latest release](https://github.com/mdoodm/hood-replay/releases/latest)** or read [how to install](#install)
 
-## What's in it
+> **Beta 2 (v1.1.0-beta2).** Saved replays, the replay browser, the VHS filter and rebindable keys are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
 
-| File | What it does |
+---
+
+## What you get
+
+Made for **HOOD 0.14.13** (the full release on Steam, app 5165390, built on Godot 4.7). It's two scripts. They don't change gameplay, your saves or the network protocol, and the repo has no game files.
+
+- **Instant replay.** Press **F6** to record, **F7** to watch it back. A rolling buffer keeps the last 60 seconds, and the game pauses while you watch.
+- **Every recording is saved.** Clips go to a `replays` folder in the game folder. Browse, rename, delete and play them from a new **Replays** tile in the Esc menu.
+- **Five cameras.** Free-fly, orbit, gun cam forward, gun cam back at the shooter, and first person. Slow motion from 0.125x to 4x.
+- **VHS filter.** Scanlines, RGB smear, grain and a tracking glitch, with sliders for each. Off by default.
+- **Forgetful? Covered.** Recording stops and saves itself after 5:00 (change it from 1:00 to 30:00), and when you leave the session.
+- **Your own keys.** Every hotkey can be rebound in the Esc menu.
+- **Gun camera.** **F8** mounts a camera on your weapon, forward or looking back at you.
+
+Recorded per character: movement, every bone, look direction, held item, clothing and ragdolls. Also recorded: cars with wheels and door and trunk panels, nearby physics objects, world doors, and gunshot effects (tracers, sound, muzzle flash, sparks, blood).
+
+## Record and watch
+
+| Key | Action |
 |---|---|
-| `hood_gun_cam.gd` | Press **F8** for a camera mounted on your weapon. It can face forward or look back at you, canted, with live adjustment. |
-| `hood_replay.gd` | An instant replay of the last 60 s with manual start and stop, free camera tools and a hidden HUD. |
-| `override.cfg.example` | Autoload entries that load both scripts. |
+| F6 | Start or stop recording |
+| F7 | Start or stop the replay |
+| F5 | Save the current buffer now |
+| F2 | Cycle the VHS filter: off, recording and replay, always |
+| F4 | Show or hide the controls panel |
+
+A red blinking **REC [time/limit]** badge shows in the top right while you record. During a replay, a play or pause badge shows the time and speed.
+
+| Key in a replay | Action |
+|---|---|
+| Space | Pause or play |
+| Left / Right | Scrub 2 s |
+| Home / End | Jump to start or end |
+| `[` / `]` | Slower or faster |
+| 1 | Free-fly camera (WASD, Q/E, mouse, wheel for speed) |
+| 2 / 3 | Gun camera, forward or back at the shooter |
+| 4 | Orbit camera |
+| 5 | First person, with the game's own arms and weapon |
+| T | Next target character |
+| Shift or Ctrl + arrows, PgUp/PgDn | Adjust the mounted camera. F10 prints the offsets and F11 resets them |
+| H | Show or hide the timeline |
+| V | VHS filter off for this replay |
+| P | Play badge on or off |
+| Esc / F7 | Exit |
+
+These are the defaults. Free-fly WASD/Q/E, Shift or Ctrl + arrows, Esc and the gun camera's F8/F9 can't be rebound.
+
+### Saved replays
+
+Open the Esc menu and click **Replays**.
+
+- **Play** closes the menu and plays the clip with all the keys above. Esc or F7 takes you back. Your current recording is kept.
+- **Name field.** Click it to rename. Press Enter or click away to keep the name.
+- **Delete.** Click twice. The second click confirms.
+- **Save current recording.** Saves with the name you type, or an automatic one.
+- **Key bindings.** Click a key, then press the new one. A key that's already used is swapped with it. **Reset** restores the defaults.
+- **Open folder** and **Close** (or Esc) take you back.
+
+Files are `replay_<date>_<time>.hreplay` (zstd compressed) plus a small `.json` with the name, date, length and version. If the game folder can't be written to, the mod uses a `replays` folder in the user data folder and logs that. Saving runs in the background.
+
+A saved replay can't move the original characters and cars, because they belonged to another session. It builds stand-ins from the recorded models instead: characters with their look, clothing and held item, vehicles with paint, and props. Live NPCs near the recording are hidden while it plays, so they don't show as extra copies.
+
+### VHS filter
+
+Three modes, cycled with **F2** or in Esc, Replays:
+
+| Mode | When it's on |
+|---|---|
+| Off | Never (default) |
+| Recording / replay | While you record and while a replay plays |
+| Always | Gameplay too |
+
+Four sliders, from 0% to 200%, tune the look live: **screen shake**, **RGB colour smear**, **grain** and **scanlines**. 100% is the default look.
+
+### Replaying from far away
+
+HOOD hides NPCs, parked cars and building interiors by their distance to you, and that check stops while the game is paused for a replay. The mod moves the game's culling viewpoint to the replay camera and runs those checks itself, so the area around the recording is drawn even if you died and respawned across the map. Everything is re-checked from your real position when you exit.
 
 ### Gun camera
+
 | Key | Action |
 |---|---|
 | F8 | Toggle on and off |
-| F9 / Shift+F9 | Next / previous preset |
+| F9 / Shift+F9 | Next or previous preset |
 | Shift + arrows, PgUp/PgDn | Move the camera |
 | Ctrl + arrows, PgUp/PgDn | Rotate and roll the camera |
 | F10 | Print the offsets to the log |
 | F11 | Reset the current preset |
 
-### Instant replay
-- **F6** starts or stops recording. A rolling buffer keeps the last 60 s.
-- **F7** starts or stops the replay. The game is paused and the HUD is hidden while it plays.
-- **F4** shows or hides the controls panel.
-
-| Key | In replay |
-|---|---|
-| Space | Pause / play |
-| Left / Right | Scrub 2 s |
-| Home / End | Jump to start / end |
-| `[` / `]` | Slower / faster (0.125x to 4x) |
-| 1 | Free-fly camera (WASD, Q/E, mouse) |
-| 2 / 3 | Gun camera, forward / back at the shooter |
-| 4 | Orbit camera |
-| 5 | First person: the player's body is hidden and the game's own arms and weapon animate |
-| T | Next target character |
-| Shift/Ctrl + arrows, PgUp/PgDn | Adjust the mounted camera. F10 prints the offsets and F11 resets them. |
-| H | Show / hide the timeline |
-| Esc / F7 | Exit |
-
-Recorded, per character: transform, every bone pose, look direction, held item and
-ragdolls. Also recorded: nearby physics bodies, vehicles with wheels and door/trunk
-panels, the player's first-person view, and the effects of gunshots (tracers, sound,
-muzzle flash, sparks, blood).
-
-Vehicles that are far from you are still shown in the replay (the game's distance culling is overridden while it plays).
-
-#### Replaying from far away (beta fix)
-HOOD keeps the whole city loaded, but it hides NPCs, parked cars and building interiors
-by their distance to you, and that check stops while the game is paused for the replay.
-While a replay plays, the mod moves the game's culling viewpoint to the replay camera and
-runs those checks itself, so the area around the recording is drawn even if you died and
-respawned somewhere else. If you are far away, the free camera starts at the recorded
-view. Everything is re-checked from your real position when you exit.
-
-Limits: NPCs and traffic that the game has removed since then (it removes them when
-nobody is near) can't come back. Recorded characters and cars are rebuilt as stand-ins.
-Unrecorded NPCs and cars near the recording are shown where they are now, not where
-they were. Rain follows your real position.
-
-### Saved replays (beta)
-- **Every recording is saved automatically** when it ends (F6 to stop, or when you press F7 or start a new recording). **F5** also saves the current buffer on demand.
-  You can do this while recording or after you stop.
-- **Auto-stop:** a recording stops and saves itself after 5:00 by default, in case you forget it. Change the limit (1:00 to 30:00) in Esc, Replays. It is stored in `user://hood_replay.cfg`. A red blinking **REC [time/limit]** badge shows in the top right while recording.
-- **VHS filter:** a full-screen effect (scanlines, colour smear, noise, tracking glitch). Three modes, cycled with **F2** or in Esc, Replays: **off** (default), **recording / replay** (on while you record and while a replay plays) and **always** (gameplay too). **V** turns it off for the current replay. Four sliders in Esc, Replays (0% to 200%) tune it: screen shake/jitter, RGB colour smear, grain and scanlines. They apply live and are saved in `user://hood_replay.cfg`.
-- **Playback badge:** during a replay, a play or pause icon with `PLAY [time/total]` (and the speed when it isn't 1x) shows in the top right. Turn it off with **P** or in Esc, Replays.
-- **Rebindable keys:** in Esc, Replays, click **Key bindings**, click a key and press the new one. Record, replay, save, VHS, pause, scrub, speed, camera modes, target and the rest can all be changed. A key that is already used is swapped. Free camera WASD/Q/E, Shift/Ctrl+arrows, Esc and the gun cam keys stay fixed. Saved in `user://hood_replay.cfg`. The key tables above show the defaults.
-- World doors (apartment, shop, garage) now open and close during replays.
-- **Esc menu, Replays tile**: opens the replay browser. It lists saved replays (name,
-  date, length) and has these controls:
-  - **Play** closes the menu and plays the saved replay with all the replay keys above.
-    Esc / F7 returns to the game. Your current recording is kept.
-  - **Name field**: click it to rename. Press Enter or click away to keep the name.
-  - **Delete**: click twice. The second click confirms.
-  - **Save current recording**: saves with the name you type, or an automatic name.
-  - **Open folder** and **Close** (or Esc) to go back to the menu.
-- Files go to a `replays` folder in the game folder (next to `HOOD.exe`):
-  `replay_<date>_<time>.hreplay` (zstd compressed) plus a small `.json` file with the name, date,
-  length, map and version, which the browser reads. If the game folder can't be
-  written to, the mod uses `replays` in the user data folder and logs that.
-  The file size depends on how many characters were recorded. Saving runs in the
-  background.
-
-A saved replay can't move the original characters and cars, because they belonged to
-another session. Instead it builds stand-ins from the recorded models: characters
-(base character with the recorded model and face/body look), vehicles (with paint) and
-props. The live player is hidden while it plays. If a live copy of a recorded car or prop
-is still standing where the replay starts, it is hidden so the two don't overlap.
-Caveats for saved replays:
-- Clothing and some cosmetic details of characters may not match the recording.
-- First person (key 5) uses your current first-person arms and weapon models.
-- Props without their own scene file can't be rebuilt and are left out (the log counts them).
-- Sounds are reloaded from the game files. A game update that moves them makes them silent.
-- Replays from an older or newer save format are refused with a log line.
-
-Known limits:
-- Muzzle smoke and blood decals aren't replayed.
-- Vehicle panels are matched by node name (`Door_FL`, `Trunk`, etc.).
-- NPC first person is approximate.
-
 ## Install
-1. Find the game's user data folder. On Proton it is:
-   `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
-   On Windows it is `%APPDATA%\Godot\app_userdata\HOOD\`.
-2. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there.
-3. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder.
-4. Start the game. The log (`logs/godot.log` in the user data folder) should show
-   `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta2`. Once you are in a
-   game, it should also show `[Replay] Replays button added to the pause menu`.
-   If the game changes its menu, the mod adds a plain button or logs that it couldn't,
-   and F5 still saves.
 
-To uninstall, delete `override.cfg`. A game update may remove `override.cfg`; if the mods stop loading, copy it back.
+You need **HOOD 0.14.13**.
 
-## Notes
-- Use single-player or your own host only. These are visual tools and not for competitive use.
-- The scripts were developed by inspecting the game's own scenes. GDScript parse errors
-  disable the autoload, so check the log after editing.
-- Assisted with AI tools.
+1. Download `hood-replay-v1.1.0-beta2.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest) and unzip it.
+2. Find the game's user data folder:
+   - **Windows:** `%APPDATA%\Godot\app_userdata\HOOD\`
+   - **Steam on Linux (Proton):** `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
+3. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there. Create the folder if it isn't there.
+4. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder, without the `.example`.
+5. Start the game. The log (`logs/godot.log` in the user data folder) should show `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta2`. Once you're in a game it also shows `[Replay] Replays button added to the pause menu`.
+
+Updating? Replace the two `.gd` files. Your settings and saved replays carry over.
+
+To uninstall, delete `override.cfg`. A game update can remove `override.cfg`. If the mods stop loading, copy it back.
+
+> [!TIP]
+> Edit a script and the game shows nothing? A GDScript parse error disables the autoload, so check the log first.
+
+## Settings
+
+Everything is in **Esc, Replays**. Settings are stored in `user://hood_replay.cfg`, in the user data folder.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Stop recording after | 5:00 | Auto-stop limit, from 1:00 to 30:00 |
+| VHS filter | Off | Off, recording and replay, or always |
+| VHS shake, smear, grain, scanlines | 100% | Strength of each effect, 0% to 200% |
+| Playback icon | On | The play or pause badge during a replay |
+| Key bindings | See above | Every hotkey except the fixed ones |
+
+## Good to know
+
+- Use it in single-player or on your own host. These are visual tools and not for competitive use.
+- NPCs and traffic that the game has removed since the moment you recorded can't come back.
+- Characters and cars in saved replays are rebuilt from the recorded models, so a few small cosmetic details can differ.
+- Replays saved by an older beta don't have the newer clothing, held item and door data. Record a new one.
+- Props without their own scene file can't be rebuilt in a saved replay. The log counts them.
+- Sounds are reloaded from the game files. A game update that moves them makes them silent.
+- Replays saved in an older or newer format are refused, with a log line.
+- Rain follows your real position. Muzzle smoke and blood decals aren't replayed.
+- Vehicle panels are matched by node name (`Door_FL`, `Trunk` and so on). NPC first person is approximate.
+
+## Credits
+
+Made by [mdoodm](https://github.com/mdoodm), with AI assistance. The scripts were developed by inspecting the game's own scenes. They contain no game files, assets or decompiled code.
