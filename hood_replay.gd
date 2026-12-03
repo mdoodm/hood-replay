@@ -28,7 +28,7 @@ extends Node
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta2"
+const VERSION := "1.1.0-beta3"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
@@ -786,7 +786,9 @@ func _process(delta: float) -> void:
 	_update_rec_hud()
 	if _vhs_wanted() != (_vhs_layer != null and is_instance_valid(_vhs_layer)):
 		_apply_vhs()
-	if _state == S.RECORDING:
+	if _state == S.RECORDING and get_tree().paused:
+		pass   # since 0.14.30 single-player pauses in the Esc menu: don't record frozen frames or count that time
+	elif _state == S.RECORDING:
 		_scan_step()
 		_poll_pooled()
 		_clock += delta
