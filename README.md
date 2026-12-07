@@ -11,7 +11,7 @@ Watch your fights back from any angle, save every recording, and give it a VHS c
 
 **[Download the latest release](https://github.com/mdoodm/hood-replay/releases/latest)** or read [how to install](#install)
 
-> **Beta 3 (v1.1.0-beta3).** Saved replays, the replay browser, the VHS filter and rebindable keys are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
+> **Beta 4 (v1.1.0-beta4).** Saved replays, the replay browser, the VHS filter and the settings window are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
 
 ---
 
@@ -24,7 +24,7 @@ Made for **HOOD 0.14.30** (the full release on Steam, app 5165390, built on Godo
 - **Five cameras.** Free-fly, orbit, gun cam forward, gun cam back at the shooter, and first person. Slow motion from 0.125x to 4x.
 - **VHS filter.** Scanlines, RGB smear, grain and a tracking glitch, with sliders for each. Off by default.
 - **Forgetful? Covered.** Recording stops and saves itself after 5:00 (change it from 1:00 to 30:00), and when you leave the session. It pauses while the Esc menu has the game paused.
-- **Your own keys.** Every hotkey can be rebound in the Esc menu.
+- **Its own settings window.** Esc menu, **Replay Settings**: auto-stop, VHS filter, playback icon and every key, including the gun camera's. Keys can be combinations such as Ctrl+F6, so they don't clash with other mods.
 - **Gun camera.** **F8** mounts a camera on your weapon, forward or looking back at you.
 
 Recorded per character: movement, every bone, look direction, held item, clothing and ragdolls. Also recorded: cars with wheels and door and trunk panels, nearby physics objects, world doors, and gunshot effects (tracers, sound, muzzle flash, sparks, blood).
@@ -58,7 +58,7 @@ A red blinking **REC [time/limit]** badge shows in the top right while you recor
 | P | Play badge on or off |
 | Esc / F7 | Exit |
 
-These are the defaults. Free-fly WASD/Q/E, Shift or Ctrl + arrows, Esc and the gun camera's F8/F9 can't be rebound.
+These are the defaults. Change any of them in [Replay Settings](#settings). Free-fly W A S D Q E, Shift or Ctrl + arrows and PgUp/PgDn, and Esc are fixed.
 
 ### Saved replays
 
@@ -68,7 +68,7 @@ Open the Esc menu and click **Replays**.
 - **Name field.** Click it to rename. Press Enter or click away to keep the name.
 - **Delete.** Click twice. The second click confirms.
 - **Save current recording.** Saves with the name you type, or an automatic one.
-- **Key bindings.** Click a key, then press the new one. A key that's already used is swapped with it. **Reset** restores the defaults.
+- **Settings** opens [Replay Settings](#settings).
 - **Open folder** and **Close** (or Esc) take you back.
 
 Files are `replay_<date>_<time>.hreplay` (zstd compressed) plus a small `.json` with the name, date, length and version. If the game folder can't be written to, the mod uses a `replays` folder in the user data folder and logs that. Saving runs in the background.
@@ -77,7 +77,7 @@ A saved replay can't move the original characters and cars, because they belonge
 
 ### VHS filter
 
-Three modes, cycled with **F2** or in Esc, Replays:
+Three modes, cycled with **F2** or in Esc, Replay Settings:
 
 | Mode | When it's on |
 |---|---|
@@ -102,19 +102,21 @@ HOOD hides NPCs, parked cars and building interiors by their distance to you, an
 | F10 | Print the offsets to the log |
 | F11 | Reset the current preset |
 
+All gun camera keys except the Shift/Ctrl adjust keys can be changed in [Replay Settings](#settings).
+
 ## Install
 
 You need **HOOD 0.14.30**.
 
-1. Download `hood-replay-v1.1.0-beta3.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest) and unzip it.
+1. Download `hood-replay-v1.1.0-beta4.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest) and unzip it.
 2. Find the game's user data folder:
    - **Windows:** `%APPDATA%\Godot\app_userdata\HOOD\`
    - **Steam on Linux (Proton):** `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
 3. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there. Create the folder if it isn't there.
 4. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder, without the `.example`.
-5. Start the game. The log (`logs/godot.log` in the user data folder) should show `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta3`. Once you're in a game it also shows `[Replay] Replays button added to the pause menu`.
+5. Start the game. The log (`logs/godot.log` in the user data folder) should show `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta4`. Once you're in a game it also shows `[Replay] Replays and Replay Settings buttons added to the pause menu`.
 
-Updating? Replace the two `.gd` files. Your settings and saved replays carry over.
+Updating? Replace the two `.gd` files. Your settings, keys and saved replays carry over.
 
 To uninstall, delete `override.cfg`. A game update can remove `override.cfg`. If the mods stop loading, copy it back.
 
@@ -123,7 +125,7 @@ To uninstall, delete `override.cfg`. A game update can remove `override.cfg`. If
 
 ## Settings
 
-Everything is in **Esc, Replays**. Settings are stored in `user://hood_replay.cfg`, in the user data folder.
+Open the Esc menu and click **Replay Settings** (or **Settings** in the Replays window). Changes apply and save straight away, in `user://hood_replay.cfg` in the user data folder.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -131,7 +133,20 @@ Everything is in **Esc, Replays**. Settings are stored in `user://hood_replay.cf
 | VHS filter | Off | Off, recording and replay, or always |
 | VHS shake, smear, grain, scanlines | 100% | Strength of each effect, 0% to 200% |
 | Playback icon | On | The play or pause badge during a replay |
-| Key bindings | See above | Every hotkey except the fixed ones |
+| Key bindings | See above | Every hotkey of both mods except the fixed ones |
+
+### Changing keys
+
+The **Key bindings** section has three groups: **Recording** (works in game and in a replay), **In a replay**, and **Gun camera**.
+
+- Click a key, then press the new key or a combination: **Ctrl**, **Shift** and **Alt** work, so **Ctrl+F6** can sit next to another mod's F6.
+- **Esc** cancels. **x** unbinds an action, so it does nothing.
+- One key does one thing. If you pick a key another action already uses, that action is unbound and the window tells you.
+- Gun camera keys can share keys with in-replay keys, because the gun camera is off while a replay plays.
+- If the game itself uses the key (Settings > Controls), the window warns you.
+- **Reset keys to default** puts them all back.
+
+When a mod key fires, the mod takes it, so the game and the gun camera don't also act on it.
 
 ## Good to know
 

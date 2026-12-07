@@ -1,6 +1,8 @@
 extends Node
 ## HOOD gun camera (client-side, visual only).
 ##
+## Keys are the defaults; change them in the Esc menu > Replay Settings (hood_replay.gd),
+## stored in user://hood_replay.cfg.
 ## F8        toggle gun camera on/off
 ## F9        next preset      (shift+F9 previous)
 ## Hold SHIFT + arrows       move camera  (left/right = X, up/down = Y)
@@ -16,6 +18,10 @@ extends Node
 ## entry to uninstall.
 
 const TAG := "[GunCam] "
+const CFG_PATH := "user://hood_replay.cfg"   # shared with the replay mod's settings window
+const KEY_DEFAULTS := {"gc_toggle": KEY_F8, "gc_next": KEY_F9, "gc_prev": KEY_MASK_SHIFT | KEY_F9,
+	"gc_print": KEY_F10, "gc_reset": KEY_F11}
+var _keys := {}   # action -> combo (keycode | modifier masks), 0 = unbound
 
 # name, position, rotation degrees (pitch, yaw, roll), shows_player
 # Positions are relative to the weapon view node. The shotgun's Muzzle marker
@@ -45,25 +51,65 @@ func _ready() -> void:
 	for p in PRESETS:
 		_pos_adj.append(Vector3.ZERO)
 		_rot_adj.append(Vector3.ZERO)
-	print(TAG, "loaded. F8 toggle, F9 next preset, F10 print, F11 reset")
+	reload_keys()
+	print(TAG, "loaded. ", _kn("gc_toggle"), " toggle, ", _kn("gc_next"), " next preset, ",
+		_kn("gc_print"), " print, ", _kn("gc_reset"), " reset")
+
+
+# Called by the replay mod's settings window after a key changes.
+func reload_keys() -> void:
+	_keys = KEY_DEFAULTS.duplicate()
+	var cf := ConfigFile.new()
+	if cf.load(CFG_PATH) == OK:
+		for id in KEY_DEFAULTS:
+			_keys[id] = maxi(0, int(cf.get_value("replay", "key_" + id, KEY_DEFAULTS[id])))
+
+
+func _kn(id: String) -> String:
+	var c := int(_keys.get(id, 0))
+	return "unbound" if c == 0 else OS.get_keycode_string(c)
+
+
+static func _event_combo(e: InputEventKey) -> int:
+	var kc := int(e.keycode) if e.keycode != KEY_NONE else int(e.physical_keycode)
+	if kc == 0:
+		return 0
+	if e.shift_pressed:
+		kc |= KEY_MASK_SHIFT
+	if e.ctrl_pressed:
+		kc |= KEY_MASK_CTRL
+	if e.alt_pressed:
+		kc |= KEY_MASK_ALT
+	if e.meta_pressed:
+		kc |= KEY_MASK_META
+	return kc
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
-	match event.keycode:
-		KEY_F8:
+	var c := _event_combo(event)
+	var act := ""
+	for id in _keys:
+		if c != 0 and int(_keys[id]) == c:
+			act = id
+			break
+	if act == "":
+		return
+	get_viewport().set_input_as_handled()
+	match act:
+		"gc_toggle":
 			_set_enabled(not _enabled)
-		KEY_F9:
-			_preset = posmod(_preset + (-1 if event.shift_pressed else 1), PRESETS.size())
+		"gc_next", "gc_prev":
+			_preset = posmod(_preset + (-1 if act == "gc_prev" else 1), PRESETS.size())
 			print(TAG, "preset: ", PRESETS[_preset]["name"])
 			if _enabled:
 				_refresh_body()
-		KEY_F10:
+		"gc_print":
 			var p: Dictionary = PRESETS[_preset]
 			print(TAG, "preset '", p["name"], "' pos=", p["pos"] + _pos_adj[_preset],
 				" rot=", p["rot"] + _rot_adj[_preset])
-		KEY_F11:
+		"gc_reset":
 			_pos_adj[_preset] = Vector3.ZERO
 			_rot_adj[_preset] = Vector3.ZERO
 

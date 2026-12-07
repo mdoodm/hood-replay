@@ -28,7 +28,7 @@ extends Node
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta3"
+const VERSION := "1.1.0-beta4"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
@@ -103,6 +103,8 @@ var _br_status: Label
 var _br_pause: Control           # pause window hidden while the browser is up
 var _pause_win_id := 0
 var _pause_tile: Control
+var _pause_tile2: Control
+var _br_head: HBoxContainer
 var _pause_ref: Control
 var _pause_poll := 0.0
 var _pause_failed := false
@@ -178,46 +180,139 @@ var _rec_fov := 75.0
 var _rec_cam_ok := false
 var _base_fov := 75.0
 
-# Rebindable keys: [id, label, default]. Free-fly (WASD, Q/E), PgUp/PgDn, arrows with
-# Shift/Ctrl, Esc and the gun cam's F8/F9 stay fixed.
+# Rebindable keys: [id, label, default combo, scope]. A combo is a keycode plus modifier
+# masks (Ctrl+F6 ...); 0 = not bound. Scope "any" works in game and in a replay, "replay"
+# only in a replay, "game" only outside one (the gun camera autoload reads these too).
 const KEY_ACTIONS := [
-	["record", "Record on/off", KEY_F6], ["replay", "Replay on/off", KEY_F7],
-	["save", "Save recording", KEY_F5], ["vhs", "VHS mode", KEY_F2],
-	["pause", "Pause / play", KEY_SPACE], ["back", "Scrub back", KEY_LEFT],
-	["fwd", "Scrub forward", KEY_RIGHT], ["start", "Jump to start", KEY_HOME],
-	["end", "Jump to end", KEY_END], ["slower", "Slower", KEY_BRACKETLEFT],
-	["faster", "Faster", KEY_BRACKETRIGHT], ["mode1", "Free camera", KEY_1],
-	["mode2", "Gun cam forward", KEY_2], ["mode3", "Gun cam back", KEY_3],
-	["mode4", "Orbit camera", KEY_4], ["mode5", "First person", KEY_5],
-	["target", "Next target", KEY_T], ["help", "Help panel", KEY_F4],
-	["timeline", "Timeline bar", KEY_H], ["vhs_skip", "VHS off (replay)", KEY_V],
-	["badge", "Play badge", KEY_P], ["offsets", "Print cam offsets", KEY_F10],
-	["reset", "Reset cam offsets", KEY_F11],
+	["record", "Record on/off", KEY_F6, "any"], ["replay", "Replay on/off", KEY_F7, "any"],
+	["save", "Save recording", KEY_F5, "any"], ["vhs", "VHS filter mode", KEY_F2, "any"],
+	["pause", "Pause / play", KEY_SPACE, "replay"], ["back", "Scrub back 2 s", KEY_LEFT, "replay"],
+	["fwd", "Scrub forward 2 s", KEY_RIGHT, "replay"], ["start", "Jump to start", KEY_HOME, "replay"],
+	["end", "Jump to end", KEY_END, "replay"], ["slower", "Slower", KEY_BRACKETLEFT, "replay"],
+	["faster", "Faster", KEY_BRACKETRIGHT, "replay"], ["mode1", "Free camera", KEY_1, "replay"],
+	["mode2", "Gun cam forward", KEY_2, "replay"], ["mode3", "Gun cam back", KEY_3, "replay"],
+	["mode4", "Orbit camera", KEY_4, "replay"], ["mode5", "First person", KEY_5, "replay"],
+	["target", "Next target", KEY_T, "replay"], ["help", "Controls panel", KEY_F4, "replay"],
+	["timeline", "Timeline bar", KEY_H, "replay"], ["vhs_skip", "VHS off (this replay)", KEY_V, "replay"],
+	["badge", "Play badge", KEY_P, "replay"], ["offsets", "Print cam offsets", KEY_F10, "replay"],
+	["reset", "Reset cam offsets", KEY_F11, "replay"],
+	["gc_toggle", "Gun cam on/off", KEY_F8, "game"], ["gc_next", "Next preset", KEY_F9, "game"],
+	["gc_prev", "Previous preset", KEY_MASK_SHIFT | KEY_F9, "game"],
+	["gc_print", "Print offsets", KEY_F10, "game"], ["gc_reset", "Reset preset", KEY_F11, "game"],
 ]
-const KEY_RESERVED := [KEY_ESCAPE, KEY_W, KEY_A, KEY_S, KEY_D, KEY_Q, KEY_E, KEY_PAGEUP,
-	KEY_PAGEDOWN, KEY_F8, KEY_F9, KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META, KEY_UP, KEY_DOWN]
-var _keys := {}          # action id -> keycode
-var _key_map := {}       # keycode -> action id
+const KEY_GROUPS := [["any", "RECORDING  (in game and in a replay)"], ["replay", "IN A REPLAY"],
+	["game", "GUN CAMERA  (hood_gun_cam.gd)"]]
+const MOD_KEYS := [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]
+const CAM_ADJ_KEYS := [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN]
+const FLY_KEYS := [KEY_W, KEY_A, KEY_S, KEY_D, KEY_Q, KEY_E]
+var _keys := {}          # action id -> combo
 var _key_btns := {}
-var _key_box: Control
-var _key_toggle: Button
 var _rebind_id := ""
 
 
 func _keys_default() -> void:
 	for a in KEY_ACTIONS:
-		_keys[a[0]] = a[2]
-	_rebuild_key_map()
+		_keys[a[0]] = int(a[2])
 
 
-func _rebuild_key_map() -> void:
-	_key_map.clear()
-	for id in _keys:
-		_key_map[_keys[id]] = id
+func _action(id: String) -> Array:
+	for a in KEY_ACTIONS:
+		if a[0] == id:
+			return a
+	return []
+
+
+func _key_label(id: String) -> String:
+	var a := _action(id)
+	return String(a[1]) if not a.is_empty() else id
+
+
+func _key_scope(id: String) -> String:
+	var a := _action(id)
+	return String(a[3]) if not a.is_empty() else "any"
+
+
+func _combo_name(c: int) -> String:
+	return "unbound" if c == 0 else OS.get_keycode_string(c)
 
 
 func _kn(id: String) -> String:
-	return OS.get_keycode_string(_keys[id])
+	return _combo_name(int(_keys.get(id, 0)))
+
+
+func _scopes_overlap(a: String, b: String) -> bool:
+	return a == b or a == "any" or b == "any"
+
+
+static func _event_combo(e: InputEventKey) -> int:
+	var kc := int(e.keycode) if e.keycode != KEY_NONE else int(e.physical_keycode)
+	if kc == 0:
+		return 0
+	if e.shift_pressed:
+		kc |= KEY_MASK_SHIFT
+	if e.ctrl_pressed:
+		kc |= KEY_MASK_CTRL
+	if e.alt_pressed:
+		kc |= KEY_MASK_ALT
+	if e.meta_pressed:
+		kc |= KEY_MASK_META
+	return kc
+
+
+func _match_combo(c: int, in_replay: bool) -> String:
+	if c == 0:
+		return ""
+	for a in KEY_ACTIONS:
+		var sc: String = a[3]
+		if sc == "game" or (sc == "replay" and not in_replay):
+			continue   # gun camera keys are handled by the GunCam autoload
+		if int(_keys[a[0]]) == c:
+			return a[0]
+	return ""
+
+
+func _action_for(e: InputEventKey, in_replay: bool) -> String:
+	var found := _match_combo(_event_combo(e), in_replay)
+	if found == "" and in_replay and e.shift_pressed and not (e.ctrl_pressed or e.alt_pressed \
+			or e.meta_pressed) and not CAM_ADJ_KEYS.has(e.keycode):
+		found = _match_combo(int(e.keycode), true)   # Shift held for fast free-fly
+	return found
+
+
+func _key_reserved(c: int, scope: String) -> String:
+	var kc := c & KEY_CODE_MASK
+	var mods := c & KEY_MODIFIER_MASK
+	if kc == KEY_ESCAPE:
+		return "Esc closes menus and replays"
+	if CAM_ADJ_KEYS.has(kc) and (mods & (KEY_MASK_SHIFT | KEY_MASK_CTRL)) != 0:
+		return "Shift/Ctrl + arrows and PgUp/PgDn move the cameras"
+	if scope != "game" and FLY_KEYS.has(kc) and (mods & ~KEY_MASK_SHIFT) == 0:
+		return "W A S D Q E fly the free camera in a replay"
+	return ""
+
+
+func _game_action_for(c: int) -> String:
+	# The game's own bindings (Settings > Controls), so a clash can be pointed out.
+	for act in InputMap.get_actions():
+		var an := String(act)
+		if an.begins_with("ui_"):
+			continue
+		for ev in InputMap.action_get_events(act):
+			var k := ev as InputEventKey
+			if k == null:
+				continue
+			var kc := int(k.keycode)
+			if kc == 0 and k.physical_keycode != KEY_NONE:
+				kc = int(DisplayServer.keyboard_get_keycode_from_physical(k.physical_keycode))
+			if kc == 0 or kc != (c & KEY_CODE_MASK):
+				continue
+			var m := 0
+			if k.shift_pressed: m |= KEY_MASK_SHIFT
+			if k.ctrl_pressed: m |= KEY_MASK_CTRL
+			if k.alt_pressed: m |= KEY_MASK_ALT
+			if m == 0 or m == (c & KEY_MODIFIER_MASK):
+				return an
+	return ""
 
 
 func _help_text() -> String:
@@ -229,7 +324,7 @@ func _help_text() -> String:
 		+ "Shift + arrows / PgUp PgDn  move gun cam\n"
 		+ "Ctrl + arrows / PgUp PgDn   rotate / roll gun cam\n"
 		+ "%s print offsets   %s reset   %s timeline bar   %s filter   %s play icon   %s filter mode\n"
-		+ "Esc / %s  exit replay") % [_kn("help"), _kn("pause"), _kn("back"), _kn("fwd"),
+		+ "Esc / %s  exit replay.   Keys: Esc menu > Replay Settings") % [_kn("help"), _kn("pause"), _kn("back"), _kn("fwd"),
 		_kn("start"), _kn("end"), _kn("slower"), _kn("faster"), _kn("mode1"), _kn("mode2"),
 		_kn("mode3"), _kn("mode4"), _kn("mode5"), _kn("target"), _kn("offsets"), _kn("reset"),
 		_kn("timeline"), _kn("vhs_skip"), _kn("badge"), _kn("vhs"), _kn("replay")]
@@ -238,14 +333,7 @@ func _help_text() -> String:
 func _begin_rebind(id: String) -> void:
 	_rebind_id = id
 	_sync_key_buttons()
-	_br_msg("Press the new key for \"%s\"  (Esc cancels)" % _key_label(id))
-
-
-func _key_label(id: String) -> String:
-	for a in KEY_ACTIONS:
-		if a[0] == id:
-			return a[1]
-	return id
+	_br_msg("Press the new key or combination for \"%s\" (Ctrl, Shift and Alt work). Esc cancels." % _key_label(id))
 
 
 func _br_msg(msg: String) -> void:
@@ -253,43 +341,66 @@ func _br_msg(msg: String) -> void:
 		_br_status.text = msg
 
 
-func _finish_rebind(code: Key) -> void:
+func _finish_rebind(c: int) -> void:
 	var id := _rebind_id
 	_rebind_id = ""
-	if code == KEY_ESCAPE:
+	if c == KEY_ESCAPE:
 		_br_msg("Cancelled")
-	elif KEY_RESERVED.has(code):
-		_br_msg("%s is reserved (free camera, gun cam or Esc). Pick another key." % OS.get_keycode_string(code))
+		_sync_key_buttons()
+		return
+	var scope := _key_scope(id)
+	var why := _key_reserved(c, scope)
+	if why != "":
+		_br_msg("%s can't be used: %s. Pick another key." % [_combo_name(c), why])
 	else:
-		var other: String = _key_map.get(code, "")
-		if other != "" and other != id:
-			_keys[other] = _keys[id]   # swap so no key does two things
-			_save_setting("key_" + other, _keys[other])
-		_keys[id] = code
-		_save_setting("key_" + id, code)
-		_rebuild_key_map()
-		_br_msg("%s is now %s" % [_key_label(id), OS.get_keycode_string(code)])
-		if _help != null and is_instance_valid(_help):
-			_help.text = _help_text()
+		var note := ""
+		for a in KEY_ACTIONS:
+			if a[0] != id and int(_keys[a[0]]) == c and _scopes_overlap(scope, a[3]):
+				_keys[a[0]] = 0   # one key, one action
+				_save_setting("key_" + a[0], 0)
+				note += "  \"%s\" was on that key and is now unbound." % a[1]
+		_keys[id] = c
+		_save_setting("key_" + id, c)
+		var g := _game_action_for(c)
+		if g != "":
+			note += "  Heads up: the game also uses %s (%s)." % [_combo_name(c), g]
+		_br_msg("%s is now %s.%s" % [_key_label(id), _combo_name(c), note])
+		_keys_changed()
 	_sync_key_buttons()
+
+
+func _unbind_key(id: String) -> void:
+	_rebind_id = ""
+	_keys[id] = 0
+	_save_setting("key_" + id, 0)
+	_keys_changed()
+	_sync_key_buttons()
+	_br_msg("%s is now unbound." % _key_label(id))
 
 
 func _reset_keys() -> void:
 	_rebind_id = ""
 	_keys_default()
 	for a in KEY_ACTIONS:
-		_save_setting("key_" + a[0], a[2])
-	if _help != null and is_instance_valid(_help):
-		_help.text = _help_text()
+		_save_setting("key_" + a[0], int(a[2]))
+	_keys_changed()
 	_sync_key_buttons()
 	_br_msg("Keys reset to defaults")
+
+
+func _keys_changed() -> void:
+	if _help != null and is_instance_valid(_help):
+		_help.text = _help_text()
+	var gc := get_node_or_null(^"/root/GunCam")
+	if gc != null and gc.has_method("reload_keys"):
+		gc.call("reload_keys")
 
 
 func _sync_key_buttons() -> void:
 	for id in _key_btns:
 		var b: Button = _key_btns[id]
 		if is_instance_valid(b):
-			b.text = "press a key..." if id == _rebind_id else OS.get_keycode_string(_keys[id])
+			b.text = "press keys..." if id == _rebind_id else _kn(id)
 
 
 func _ready() -> void:
@@ -299,7 +410,8 @@ func _ready() -> void:
 	_keys_default()
 	_load_settings()
 	_apply_vhs.call_deferred()
-	print(TAG, "loaded v", VERSION, ". F6 record, F7 replay, F5 save replay, Esc menu -> Replays")
+	print(TAG, "loaded v", VERSION, ". %s record, %s replay, %s save replay, Esc menu -> Replays / Replay Settings" \
+		% [_kn("record"), _kn("replay"), _kn("save")])
 
 
 # ------------------------------------------------------------------ shot effect recording
@@ -364,10 +476,10 @@ func _poll_pooled() -> void:
 
 func _input(event: InputEvent) -> void:
 	if _rebind_id != "" and event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]:
-			return
+		if MOD_KEYS.has(event.keycode):
+			return   # wait for the key that goes with the modifier
 		get_viewport().set_input_as_handled()
-		_finish_rebind(event.keycode)
+		_finish_rebind(KEY_ESCAPE if event.keycode == KEY_ESCAPE else _event_combo(event))
 		return
 	if _browser_open():
 		# The browser sits on top of the pause menu: Esc closes the browser only.
@@ -377,9 +489,11 @@ func _input(event: InputEvent) -> void:
 			_close_browser(true)
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
-		var act: String = _key_map.get(event.keycode, "")
 		if _state != S.REPLAY and get_viewport().gui_get_focus_owner() is LineEdit:
 			return   # typing in a text box
+		var act := _action_for(event, _state == S.REPLAY)
+		if act in ["save", "vhs", "record", "replay"]:
+			get_viewport().set_input_as_handled()   # ours: the game and later handlers don't get it
 		match act:
 			"save":
 				if _state != S.REPLAY:
@@ -435,11 +549,9 @@ func _replay_key(event: InputEventKey, act: String) -> void:
 			if _playing and _t >= dur:
 				_t = 0.0
 		"back":
-			if not event.shift_pressed and not event.ctrl_pressed:
-				_t = clampf(_t - 2.0, 0.0, dur)
+			_t = clampf(_t - 2.0, 0.0, dur)
 		"fwd":
-			if not event.shift_pressed and not event.ctrl_pressed:
-				_t = clampf(_t + 2.0, 0.0, dur)
+			_t = clampf(_t + 2.0, 0.0, dur)
 		"start":
 			_t = 0.0
 		"end":
@@ -497,9 +609,8 @@ func _load_settings() -> void:
 		_play_badge = bool(cf.get_value("replay", "playback_badge", true))
 		for a in KEY_ACTIONS:
 			var kc := int(cf.get_value("replay", "key_" + a[0], a[2]))
-			if kc > 0 and not KEY_RESERVED.has(kc):
+			if kc >= 0 and _key_reserved(kc, a[3]) == "":
 				_keys[a[0]] = kc
-		_rebuild_key_map()
 		for k in _vhs_amt:
 			_vhs_amt[k] = clampf(float(cf.get_value("replay", "vhs_" + k, 1.0)), 0.0, 2.0)
 
@@ -1313,7 +1424,7 @@ func _toggle_replay() -> void:
 		_state = S.IDLE
 		_autosave()
 	if _frames.size() < 2:
-		print(TAG, "nothing recorded (F6 first)")
+		print(TAG, "nothing recorded (", _kn("record"), " first)")
 		return
 	_start_replay()
 
@@ -2781,7 +2892,7 @@ func _save_current(label: String) -> void:
 		_notify("Still saving the previous replay...", true)
 		return
 	if _loaded or _frames.size() < 2:
-		_notify("Nothing recorded yet (F6 to record)", true)
+		_notify("Nothing recorded yet (%s to record)" % _kn("record"), true)
 		return
 	var dir := _replays_dir()
 	var data := _build_save(label)
@@ -2988,21 +3099,44 @@ func _pause_menu_poll(delta: float) -> void:
 	var pw := _pause_window()
 	if pw == null:
 		return
-	if _pause_tile != null and is_instance_valid(_pause_tile) and _pause_tile.is_inside_tree() \
-			and pw.is_ancestor_of(_pause_tile):
-		# keep the tile the same size as the game's own (the menu resizes them on open)
+	if _tile_ok(_pause_tile, pw) and _tile_ok(_pause_tile2, pw):
+		# keep the tiles the same size as the game's own (the menu resizes them on open)
 		if _pause_ref != null and is_instance_valid(_pause_ref):
 			_pause_tile.custom_minimum_size = _pause_ref.custom_minimum_size
+			_pause_tile2.custom_minimum_size = _pause_ref.custom_minimum_size
 		return
 	if not _pause_failed:
-		_inject_pause_tile(pw)
+		_inject_pause_tiles(pw)
 
 
-func _inject_pause_tile(pw: Control) -> void:
+func _tile_ok(t: Control, pw: Control) -> bool:
+	return t != null and is_instance_valid(t) and t.is_inside_tree() and pw.is_ancestor_of(t)
+
+
+func _inject_pause_tiles(pw: Control) -> void:
+	for t in [_pause_tile, _pause_tile2]:
+		if t != null and is_instance_valid(t):
+			t.queue_free()
 	var ref := pw.find_child("ResumeButton", true, false) as Control
 	var grid: Node = ref.get_parent() if ref != null else null
+	var ok := ref != null and grid is GridContainer
+	_pause_ref = ref if ok else null
+	_pause_tile = _new_pause_tile(pw, ref, grid, ok, "Replays", &"clip", "ReplaysButton",
+		"Saved replays (Replay mod)", _open_browser, 0)
+	_pause_tile2 = _new_pause_tile(pw, ref, grid, ok, "Replay Settings", &"gear", "ReplaySettingsButton",
+		"Replay mod settings and key bindings", _open_settings, 1)
+	if _pause_tile == null or _pause_tile2 == null:
+		_pause_failed = true
+		print(TAG, "could not add a Replays button to the pause menu (", _kn("save"), " still saves)")
+		return
+	print(TAG, "Replays and Replay Settings buttons added to the pause menu",
+		"" if ok else " (plain buttons: menu layout not recognised)")
+
+
+func _new_pause_tile(pw: Control, ref: Control, grid: Node, ok: bool, caption: String,
+		glyph: StringName, node_name: String, tip: String, cb: Callable, slot: int) -> Button:
 	var tile: Button = null
-	if ref != null and grid is GridContainer:
+	if ok:
 		# Same tile class as the game's buttons (HubTile), set up like its own rows.
 		var scr := ref.get_script() as Script
 		if scr != null and scr.can_instantiate():
@@ -3012,39 +3146,31 @@ func _inject_pause_tile(pw: Control) -> void:
 				if "icon_only" in tile:
 					tile.set("icon_only", true)
 				if "caption" in tile:
-					tile.set("caption", "Replays")
+					tile.set("caption", caption)
 				if "glyph" in tile:
-					tile.set("glyph", &"clip")
+					tile.set("glyph", glyph)
 			elif t is Node:
 				(t as Node).free()
 		if tile == null:
 			tile = Button.new()
-			tile.text = "Replays"
+			tile.text = caption
 		tile.custom_minimum_size = ref.custom_minimum_size
 		grid.add_child(tile)
-		_pause_ref = ref
 	else:
-		# Menu layout not recognised: a plain button in the menu's corner (the window root
-		# is hidden while the menu is closed, so the button only shows with the menu).
+		# Menu layout not recognised: plain buttons in the menu's corner (the window root
+		# is hidden while the menu is closed, so they only show with the menu).
 		tile = Button.new()
-		tile.text = "REPLAYS"
+		tile.text = caption.to_upper()
 		tile.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-		tile.offset_left = -190
-		tile.offset_top = -70
+		tile.offset_left = -250
 		tile.offset_right = -30
-		tile.offset_bottom = -30
+		tile.offset_top = -70 - slot * 50
+		tile.offset_bottom = -30 - slot * 50
 		pw.add_child(tile)
-		_pause_ref = null
-		print(TAG, "pause menu layout not recognised: added a plain Replays button")
-	if tile == null:
-		_pause_failed = true
-		print(TAG, "could not add a Replays button to the pause menu (F5 still saves)")
-		return
-	tile.name = "ReplaysButton"
-	tile.tooltip_text = "Saved replays (Replay mod, beta)"
-	tile.pressed.connect(_open_browser)
-	_pause_tile = tile
-	print(TAG, "Replays button added to the pause menu")
+	tile.name = node_name
+	tile.tooltip_text = tip
+	tile.pressed.connect(cb)
+	return tile
 
 
 func _browser_open() -> bool:
@@ -3063,8 +3189,18 @@ func _game_theme() -> Theme:
 
 
 func _open_browser() -> void:
-	if _browser_open() or _state == S.REPLAY:
+	_open_page("list")
+
+
+func _open_settings() -> void:
+	_open_page("settings")
+
+
+func _open_page(page: String) -> void:
+	if _state == S.REPLAY:
 		return
+	if _browser_open():
+		_close_browser(false)
 	_br_pause = null
 	var pw := _pause_window()
 	if pw != null:
@@ -3072,8 +3208,11 @@ func _open_browser() -> void:
 		if panel is Control and is_instance_valid(panel):
 			_br_pause = panel
 			(panel as Control).visible = false   # same as the game's own Settings sub-page
-	_build_browser()
-	_refresh_browser()
+	if page == "settings":
+		_build_settings()
+	else:
+		_build_browser()
+		_refresh_browser()
 
 
 func _close_browser(back_to_menu: bool) -> void:
@@ -3083,9 +3222,8 @@ func _close_browser(back_to_menu: bool) -> void:
 	_br_list = null
 	_br_status = null
 	_rebind_id = ""
-	_key_box = null
-	_key_toggle = null
 	_key_btns.clear()
+	_br_head = null
 	if _br_pause != null and is_instance_valid(_br_pause):
 		_br_pause.visible = true
 	_br_pause = null
@@ -3111,7 +3249,7 @@ func _br_label(text: String, size: int, alpha: float = 1.0) -> Label:
 	return l
 
 
-func _build_browser() -> void:
+func _build_frame(title: String, min_size: Vector2) -> VBoxContainer:
 	_br_layer = CanvasLayer.new()
 	_br_layer.name = "ReplayBrowser"
 	_br_layer.layer = 110
@@ -3130,7 +3268,7 @@ func _build_browser() -> void:
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	dim.add_child(center)
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(860, 560)
+	panel.custom_minimum_size = min_size
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.07, 0.07, 0.07, 0.97)
 	sb.border_color = Color(0.95, 0.95, 0.95, 0.3)
@@ -3143,13 +3281,28 @@ func _build_browser() -> void:
 	panel.add_child(box)
 
 	var head := HBoxContainer.new()
-	head.add_child(_br_label("REPLAYS", 24))
+	head.add_child(_br_label(title, 24))
 	head.add_child(_br_label("   beta " + VERSION, 13, 0.5))
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(spacer)
 	head.add_child(_br_button("  CLOSE  ", func() -> void: _close_browser(true)))
 	box.add_child(head)
+	_br_head = head
+	return box
+
+
+
+func _br_head_button(text: String, cb: Callable) -> void:
+	# A button in the window's title row, left of CLOSE.
+	var b := _br_button(text, cb)
+	_br_head.add_child(b)
+	_br_head.move_child(b, _br_head.get_child_count() - 2)
+
+
+func _build_browser() -> void:
+	var box := _build_frame("REPLAYS", Vector2(860, 560))
+	_br_head_button("  SETTINGS  ", _open_settings)
 
 	var tools := HBoxContainer.new()
 	tools.add_theme_constant_override(&"separation", 8)
@@ -3163,90 +3316,6 @@ func _build_browser() -> void:
 	tools.add_child(_br_button("  OPEN FOLDER  ", func() -> void:
 		OS.shell_open(ProjectSettings.globalize_path(_replays_dir()))))
 	box.add_child(tools)
-
-	var lim := HBoxContainer.new()
-	lim.add_theme_constant_override(&"separation", 8)
-	lim.add_child(_br_label("Stop recording automatically after", 14, 0.8))
-	lim.add_child(_br_button("  -  ", func() -> void: _set_max_rec(_max_rec - MAX_REC_STEP)))
-	_rec_val = _br_label(_fmt_time(_max_rec), 16)
-	_rec_val.custom_minimum_size = Vector2(56, 0)
-	_rec_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lim.add_child(_rec_val)
-	lim.add_child(_br_button("  +  ", func() -> void: _set_max_rec(_max_rec + MAX_REC_STEP)))
-	lim.add_child(_br_label("(min:sec, 1 minute steps)", 12, 0.5))
-	box.add_child(lim)
-
-	var tune := VBoxContainer.new()
-	tune.add_theme_constant_override(&"separation", 4)
-	tune.add_child(_br_label("VHS filter strength (100% = default look, 0% = off)", 13, 0.8))
-	for row in [["shake", "Screen shake / jitter"], ["smear", "RGB colour smear"], ["noise", "Grain / static"], ["scan", "Scanlines"]]:
-		var k: String = row[0]
-		var hb := HBoxContainer.new()
-		hb.add_theme_constant_override(&"separation", 8)
-		var nm := _br_label(row[1], 14)
-		nm.custom_minimum_size = Vector2(190, 0)
-		hb.add_child(nm)
-		var sl := HSlider.new()
-		sl.min_value = 0.0
-		sl.max_value = 2.0
-		sl.step = 0.05
-		sl.value = _vhs_amt[k]
-		sl.custom_minimum_size = Vector2(260, 24)
-		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		hb.add_child(sl)
-		var vl := _br_label("%d%%" % roundi(_vhs_amt[k] * 100.0), 14)
-		vl.custom_minimum_size = Vector2(56, 0)
-		_vhs_vals[k] = vl
-		_vhs_sliders[k] = sl
-		sl.value_changed.connect(func(v: float) -> void: _set_vhs_amt(k, v))
-		hb.add_child(vl)
-		tune.add_child(hb)
-	tune.add_child(_br_button("  RESET VHS LOOK  ", func() -> void:
-		for k2 in _vhs_sliders:
-			if is_instance_valid(_vhs_sliders[k2]):
-				_vhs_sliders[k2].value = 1.0))
-	box.add_child(tune)
-
-	var fx := HBoxContainer.new()
-	fx.add_theme_constant_override(&"separation", 8)
-	_vhs_btn = _br_button("", func() -> void: _set_vhs_mode((_vhs_mode + 1) % 3))
-	_play_btn = _br_button("", func() -> void: _set_play_badge(not _play_badge))
-	fx.add_child(_vhs_btn)
-	fx.add_child(_play_btn)
-	fx.add_child(_br_label("F2 cycles the filter; P toggles the icon in a replay", 12, 0.5))
-	box.add_child(fx)
-	_sync_setting_buttons()
-
-	_key_toggle = _br_button("  KEY BINDINGS  (click to show)  ", func() -> void:
-		_key_box.visible = not _key_box.visible
-		_key_toggle.text = "  KEY BINDINGS  (click to hide)  " if _key_box.visible else "  KEY BINDINGS  (click to show)  ")
-	box.add_child(_key_toggle)
-	var kv := VBoxContainer.new()
-	kv.visible = false
-	kv.add_theme_constant_override(&"separation", 6)
-	_key_box = kv
-	var kg := GridContainer.new()
-	kg.columns = 6
-	kg.add_theme_constant_override(&"h_separation", 10)
-	kg.add_theme_constant_override(&"v_separation", 4)
-	_key_btns.clear()
-	for a in KEY_ACTIONS:
-		var aid: String = a[0]
-		var kl := _br_label(a[1], 13, 0.85)
-		kl.custom_minimum_size = Vector2(130, 0)
-		kg.add_child(kl)
-		var kb := _br_button("", func() -> void: _begin_rebind(aid))
-		kb.custom_minimum_size = Vector2(110, 30)
-		_key_btns[aid] = kb
-		kg.add_child(kb)
-	kv.add_child(kg)
-	var kr := HBoxContainer.new()
-	kr.add_theme_constant_override(&"separation", 8)
-	kr.add_child(_br_button("  RESET KEYS TO DEFAULT  ", func() -> void: _reset_keys()))
-	kr.add_child(_br_label("Click a key, then press the new one. Free camera WASD/Q/E and Shift/Ctrl+arrows stay fixed.", 12, 0.5))
-	kv.add_child(kr)
-	box.add_child(kv)
-	_sync_key_buttons()
 
 	_br_status = _br_label("", 14, 0.8)
 	box.add_child(_br_status)
@@ -3277,14 +3346,140 @@ func _build_browser() -> void:
 	scroll.add_child(_br_list)
 
 	var foot := _br_label("Folder: " + ProjectSettings.globalize_path(_replays_dir()) +
-		"\nEsc / Close: back to the menu.  F5 in game saves the current recording.", 12, 0.5)
+		"\nEsc / Close: back to the menu.  %s in game saves the current recording." % _kn("save"), 12, 0.5)
 	foot.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(foot)
 
 
+func _br_section(text: String) -> Control:
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override(&"separation", 2)
+	var sep := HSeparator.new()
+	sep.modulate = Color(1, 1, 1, 0.35)
+	v.add_child(sep)
+	v.add_child(_br_label(text, 17, 0.95))
+	return v
+
+
+func _build_settings() -> void:
+	var outer := _build_frame("REPLAY SETTINGS", Vector2(940, 640))
+	_br_head_button("  SAVED REPLAYS  ", _open_browser)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer.add_child(scroll)
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override(&"separation", 10)
+	scroll.add_child(box)
+
+	box.add_child(_br_section("RECORDING"))
+	var lim := HBoxContainer.new()
+	lim.add_theme_constant_override(&"separation", 8)
+	lim.add_child(_br_label("Stop recording automatically after", 14, 0.8))
+	lim.add_child(_br_button("  -  ", func() -> void: _set_max_rec(_max_rec - MAX_REC_STEP)))
+	_rec_val = _br_label(_fmt_time(_max_rec), 16)
+	_rec_val.custom_minimum_size = Vector2(56, 0)
+	_rec_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lim.add_child(_rec_val)
+	lim.add_child(_br_button("  +  ", func() -> void: _set_max_rec(_max_rec + MAX_REC_STEP)))
+	lim.add_child(_br_label("(min:sec, 1 minute steps)", 12, 0.5))
+	box.add_child(lim)
+
+	box.add_child(_br_section("VHS FILTER"))
+	var fx := HBoxContainer.new()
+	fx.add_theme_constant_override(&"separation", 8)
+	_vhs_btn = _br_button("", func() -> void: _set_vhs_mode((_vhs_mode + 1) % 3))
+	fx.add_child(_vhs_btn)
+	fx.add_child(_br_label("Click to change. Strength (100% = default look, 0% = off):", 12, 0.5))
+	box.add_child(fx)
+	for row in [["shake", "Screen shake / jitter"], ["smear", "RGB colour smear"], ["noise", "Grain / static"], ["scan", "Scanlines"]]:
+		var k: String = row[0]
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override(&"separation", 8)
+		var nm := _br_label(row[1], 14)
+		nm.custom_minimum_size = Vector2(190, 0)
+		hb.add_child(nm)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 2.0
+		sl.step = 0.05
+		sl.value = _vhs_amt[k]
+		sl.custom_minimum_size = Vector2(260, 24)
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		hb.add_child(sl)
+		var vl := _br_label("%d%%" % roundi(_vhs_amt[k] * 100.0), 14)
+		vl.custom_minimum_size = Vector2(56, 0)
+		_vhs_vals[k] = vl
+		_vhs_sliders[k] = sl
+		sl.value_changed.connect(func(v: float) -> void: _set_vhs_amt(k, v))
+		hb.add_child(vl)
+		box.add_child(hb)
+	var vr := HBoxContainer.new()
+	vr.add_child(_br_button("  RESET VHS LOOK  ", func() -> void:
+		for k2 in _vhs_sliders:
+			if is_instance_valid(_vhs_sliders[k2]):
+				_vhs_sliders[k2].value = 1.0))
+	box.add_child(vr)
+
+	box.add_child(_br_section("PLAYBACK ICON"))
+	var pb := HBoxContainer.new()
+	pb.add_theme_constant_override(&"separation", 8)
+	_play_btn = _br_button("", func() -> void: _set_play_badge(not _play_badge))
+	pb.add_child(_play_btn)
+	pb.add_child(_br_label("Play / pause badge in the top right during a replay", 12, 0.5))
+	box.add_child(pb)
+
+	box.add_child(_br_section("KEY BINDINGS"))
+	var hint := _br_label("Click a key, then press the new key or a combination such as Ctrl+F6 "
+		+ "(useful when another mod uses the same key). Esc cancels, x unbinds. Gun camera keys "
+		+ "and in-replay keys can share keys, because the gun camera is off during a replay.", 12, 0.6)
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(hint)
+	_key_btns.clear()
+	for g in KEY_GROUPS:
+		box.add_child(_br_label(g[1], 13, 0.75))
+		var kg := GridContainer.new()
+		kg.columns = 6
+		kg.add_theme_constant_override(&"h_separation", 8)
+		kg.add_theme_constant_override(&"v_separation", 4)
+		for a in KEY_ACTIONS:
+			if a[3] != g[0]:
+				continue
+			var aid: String = a[0]
+			var kl := _br_label(a[1], 13, 0.85)
+			kl.custom_minimum_size = Vector2(170, 0)
+			kg.add_child(kl)
+			var kb := _br_button("", func() -> void: _begin_rebind(aid))
+			kb.custom_minimum_size = Vector2(150, 30)
+			_key_btns[aid] = kb
+			kg.add_child(kb)
+			var kx := _br_button(" x ", func() -> void: _unbind_key(aid))
+			kx.tooltip_text = "Unbind"
+			kx.custom_minimum_size = Vector2(34, 30)
+			kg.add_child(kx)
+		box.add_child(kg)
+	if get_node_or_null(^"/root/GunCam") == null:
+		box.add_child(_br_label("(The gun camera mod isn't loaded; its keys are kept for when it is.)", 12, 0.5))
+	var kr := HBoxContainer.new()
+	kr.add_theme_constant_override(&"separation", 8)
+	kr.add_child(_br_button("  RESET KEYS TO DEFAULT  ", func() -> void: _reset_keys()))
+	var fixed := _br_label("Fixed: Esc, free camera W A S D Q E, and Shift/Ctrl + arrows or PgUp/PgDn (camera adjust).", 12, 0.5)
+	fixed.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	fixed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	kr.add_child(fixed)
+	box.add_child(kr)
+
+	_br_status = _br_label("Settings are saved as you change them (" + ProjectSettings.globalize_path(CFG_PATH) + ").", 14, 0.8)
+	_br_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	outer.add_child(_br_status)
+	_sync_key_buttons()
+	_sync_setting_buttons()
+
+
 func _status_text() -> String:
 	if _frames.size() < 2 or _loaded:
-		return "Current recording: none (press F6 in game to record)"
+		return "Current recording: none (press %s in game to record)" % _kn("record")
 	return "Current recording: %.1f s%s" % [_duration(), "  (still recording)" if _state == S.RECORDING else ""]
 
 
@@ -3296,7 +3491,7 @@ func _refresh_browser() -> void:
 		c.queue_free()
 	var items := _list_replays()
 	if items.is_empty():
-		_br_list.add_child(_br_label("No saved replays yet. Press F6 to record; it is saved here automatically when you stop.", 14, 0.6))
+		_br_list.add_child(_br_label("No saved replays yet. Press %s to record; it is saved here automatically when you stop." % _kn("record"), 14, 0.6))
 	for info in items:
 		_br_list.add_child(_br_row(info))
 	if _br_status != null and is_instance_valid(_br_status):
