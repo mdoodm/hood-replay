@@ -1,0 +1,15 @@
+{
+	"id": "hood_replay",
+	"name": "Instant Replay & Gun Cam",
+	"version": "1.1.0-beta5",
+	"author": "mdoodm",
+	"description": "Instant replay of the last 60 s with free, orbit, gun and first-person cameras; every recording saved and browsable from the Esc menu; optional VHS filter; a weapon-mounted gun camera. Esc menu > Replay Settings for options and key bindings. Client only, visual only. Files: saves replays in a 'replays' folder next to HOOD.exe. Programs: the Open folder button opens that folder.",
+	"entry": "main.gd",
+	"kind": "client",
+	"game_version": "0.14.38",
+	"mod_api": 1,
+	"permissions": [
+		"files",
+		"processes"
+	]
+}

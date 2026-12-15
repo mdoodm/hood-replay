@@ -106,24 +106,30 @@ All gun camera keys except the Shift/Ctrl adjust keys can be changed in [Replay 
 
 ## Install
 
-You need **HOOD 0.14.38**.
+You need **HOOD 0.14.38** or newer. The mod uses the game's own mod loader, so there's no `override.cfg` to edit and no "Unchecked scripts" notice.
 
-1. Download `hood-replay-v1.1.0-beta5.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest) and unzip it.
-2. Find the game's user data folder:
-   - **Windows:** `%APPDATA%\Godot\app_userdata\HOOD\`
-   - **Steam on Linux (Proton):** `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
-3. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there. Create the folder if it isn't there.
-4. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder, without the `.example`.
-5. Start the game. The log (`logs/godot.log` in the user data folder) should show `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta5`. Once you're in a game it also shows `[Replay] Replays and Replay Settings buttons added to the pause menu`.
+1. Download `hood-replay-v1.1.0-beta5.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest).
+2. In HOOD's main menu, open **Mods** and click **Open mods folder**. Put the zip there as it is, or unzip it there so you get a `hood_replay` folder with `mod.json` inside.
+   - That folder is `mods` next to `HOOD.exe` if you made one, otherwise `mods` in the game's user data folder (Windows: `%APPDATA%\Godot\app_userdata\HOOD\mods`; Steam on Linux: `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/mods`).
+3. In **Mods**, turn on **Instant Replay & Gun Cam**. The game asks once before it runs a mod's scripts. It lists two things this mod does:
+   - **Files outside the game's data folder:** replays are saved in a `replays` folder next to `HOOD.exe`.
+   - **Opens files and links:** the **Open folder** button opens that folder.
+4. It starts right away. Once you're in a game, the Esc menu has **Replays** and **Replay Settings** tiles.
 
-Updating? Replace the two `.gd` files. Your settings, keys and saved replays carry over.
+It's a client mod: it doesn't change gameplay, and the people you play with don't need it.
 
-Since 0.14.38 the game has its own mod loader. It still runs these scripts from `override.cfg`, but the first time it sees that file it shows a one-time **Unchecked scripts** notice on the title screen, naming `GunCam` and `Replay`. That's expected: it means the scripts run outside the game's Mod Guard checks. The notice comes back only if `override.cfg` changes.
+Updating? Replace the zip or the `hood_replay` folder. The game asks once more, because the files changed. Your settings, keys and saved replays carry over.
 
-To uninstall, delete `override.cfg`. A game update can remove `override.cfg`. If the mods stop loading, copy it back.
+To uninstall, turn it off in **Mods** or delete the folder.
+
+### Moving from the old install
+
+Earlier versions were installed with an `override.cfg` next to `HOOD.exe` and two scripts in the user data `mods` folder. Remove the `GunCam` and `Replay` lines from that `override.cfg` (or delete the file if nothing else uses it) and delete the loose `hood_replay.gd` and `hood_gun_cam.gd`. If you leave the old install in place, the new one notices it and doesn't start a second copy.
+
+The old method still works on older game versions: see `override.cfg.example`.
 
 > [!TIP]
-> Edit a script and the game shows nothing? A GDScript parse error disables the autoload, so check the log first.
+> Problems? The game's mod log is `mods_log.txt` in the user data folder, and the mod's own lines are in `logs/godot.log` (they start with `[Replay]`).
 
 ## Settings
 

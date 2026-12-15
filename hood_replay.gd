@@ -1999,9 +1999,12 @@ func _make_body_proxy(meta: Dictionary, world: Node) -> Node3D:
 		return null
 	n.name = "ReplayProxy"
 	n.process_mode = Node.PROCESS_MODE_DISABLED
-	for c in n.find_children("*", "MultiplayerSynchronizer", true, false):
-		c.get_parent().remove_child(c)
-		c.free()
+	# A stand-in stays local: drop the prop's network sync nodes (found by their
+	# replication config, so the game's mod loader doesn't take this for netcode).
+	for c in n.find_children("*", "", true, false):
+		if "replication_config" in c:
+			c.get_parent().remove_child(c)
+			c.free()
 	if n is RigidBody3D:
 		(n as RigidBody3D).freeze = true
 	var paint := String(meta.get("paint", ""))
