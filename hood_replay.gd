@@ -28,7 +28,7 @@ extends Node
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta4"
+const VERSION := "1.1.0-beta5"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
@@ -1574,7 +1574,7 @@ func _start_replay() -> void:
 		_live[_target_id]["vis"] = true  # own character is normally hidden in first person
 	_world_begin()
 	print(TAG, "replay start", (" (saved: " + _loaded_name + ")") if _loaded else "", ": ",
-		snappedf(_duration(), 0.1), " s. 1 free, 2/3 gun cam, 4 orbit, F7 exit")
+		snappedf(_duration(), 0.1), " s. ", _kn("replay"), " or Esc exits")
 
 
 func _door_parts(d: Node) -> Array:
@@ -2505,8 +2505,8 @@ func _update_overlay() -> void:
 	var dur := maxf(_duration(), 0.001)
 	_bar_fill.size = Vector2(_bar_bg.size.x * clampf(_t / dur, 0.0, 1.0), _bar_bg.size.y)
 	var names := {1: "free", 2: "gun fwd", 3: "gun back", 4: "orbit", 5: "first person"}
-	_label.text = "REPLAY %s  %.1f / %.1f s  x%s  cam: %s  target: %s  (T next)" % [
-		"▶" if _playing else "❚❚", _t, dur, str(_speed), names.get(_mode, "?"), _target_name()]
+	_label.text = "REPLAY %s  %.1f / %.1f s  x%s  cam: %s  target: %s  (%s next)" % [
+		"PLAYING" if _playing else "PAUSED", _t, dur, str(_speed), names.get(_mode, "?"), _target_name(), _kn("target")]
 	if _loaded and _loaded_name != "":
 		_label.text += "   [saved: %s]" % _loaded_name
 

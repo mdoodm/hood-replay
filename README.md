@@ -5,19 +5,19 @@
 Watch your fights back from any angle, save every recording, and give it a VHS camcorder look. Single-player and visual only.
 
 <a href="https://github.com/mdoodm/hood-replay/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mdoodm/hood-replay?include_prereleases&label=release&color=d95fc8&labelColor=1a1e28"></a>
-<img alt="HOOD 0.14.30" src="https://img.shields.io/badge/HOOD-0.14.30-e9e6df?labelColor=1a1e28">
+<img alt="HOOD 0.14.38" src="https://img.shields.io/badge/HOOD-0.14.38-e9e6df?labelColor=1a1e28">
 <img alt="Godot 4.7" src="https://img.shields.io/badge/Godot-4.7-e9e6df?labelColor=1a1e28">
 <img alt="Visual only" src="https://img.shields.io/badge/gameplay-unchanged-e9e6df?labelColor=1a1e28">
 
 **[Download the latest release](https://github.com/mdoodm/hood-replay/releases/latest)** or read [how to install](#install)
 
-> **Beta 4 (v1.1.0-beta4).** Saved replays, the replay browser, the VHS filter and the settings window are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
+> **Beta 5 (v1.1.0-beta5).** Saved replays, the replay browser, the VHS filter and the settings window are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
 
 ---
 
 ## What you get
 
-Made for **HOOD 0.14.30** (the full release on Steam, app 5165390, built on Godot 4.7). It's two scripts. They don't change gameplay, your saves or the network protocol, and the repo has no game files.
+Made for **HOOD 0.14.38** (the full release on Steam, app 5165390, built on Godot 4.7). It's two scripts. They don't change gameplay, your saves or the network protocol, and the repo has no game files.
 
 - **Instant replay.** Press **F6** to record, **F7** to watch it back. A rolling buffer keeps the last 60 seconds, and the game pauses while you watch.
 - **Every recording is saved.** Clips go to a `replays` folder in the game folder. Browse, rename, delete and play them from a new **Replays** tile in the Esc menu.
@@ -106,17 +106,19 @@ All gun camera keys except the Shift/Ctrl adjust keys can be changed in [Replay 
 
 ## Install
 
-You need **HOOD 0.14.30**.
+You need **HOOD 0.14.38**.
 
-1. Download `hood-replay-v1.1.0-beta4.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest) and unzip it.
+1. Download `hood-replay-v1.1.0-beta5.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest) and unzip it.
 2. Find the game's user data folder:
    - **Windows:** `%APPDATA%\Godot\app_userdata\HOOD\`
    - **Steam on Linux (Proton):** `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/`
 3. Copy `hood_gun_cam.gd` and `hood_replay.gd` into a `mods` folder there. Create the folder if it isn't there.
 4. Copy `override.cfg.example` to `override.cfg` next to `HOOD.exe` in the game folder, without the `.example`.
-5. Start the game. The log (`logs/godot.log` in the user data folder) should show `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta4`. Once you're in a game it also shows `[Replay] Replays and Replay Settings buttons added to the pause menu`.
+5. Start the game. The log (`logs/godot.log` in the user data folder) should show `[GunCam] loaded` and `[Replay] loaded v1.1.0-beta5`. Once you're in a game it also shows `[Replay] Replays and Replay Settings buttons added to the pause menu`.
 
 Updating? Replace the two `.gd` files. Your settings, keys and saved replays carry over.
+
+Since 0.14.38 the game has its own mod loader. It still runs these scripts from `override.cfg`, but the first time it sees that file it shows a one-time **Unchecked scripts** notice on the title screen, naming `GunCam` and `Replay`. That's expected: it means the scripts run outside the game's Mod Guard checks. The notice comes back only if `override.cfg` changes.
 
 To uninstall, delete `override.cfg`. A game update can remove `override.cfg`. If the mods stop loading, copy it back.
 
