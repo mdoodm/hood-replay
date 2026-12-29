@@ -11,7 +11,7 @@ Watch your fights back from any angle, save every recording, and give it a VHS c
 
 **[Download the latest release](https://github.com/mdoodm/hood-replay/releases/latest)** or read [how to install](#install)
 
-> **Beta 6 (v1.1.0-beta6).** Saved replays, the replay browser, the VHS filter and the settings window are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
+> **Beta 6 (v1.1.0-beta6).** Saved replays, the replay browser, the VHS filter and the settings window are new and still being tested. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`).
 
 ---
 
