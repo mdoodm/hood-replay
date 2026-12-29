@@ -103,7 +103,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		"gc_next", "gc_prev":
 			_preset = posmod(_preset + (-1 if act == "gc_prev" else 1), PRESETS.size())
 			print(TAG, "preset: ", PRESETS[_preset]["name"])
-			if _enabled:
+			if _enabled and is_instance_valid(_player) and not _on_board(_player):
 				_refresh_body()
 		"gc_print":
 			var p: Dictionary = PRESETS[_preset]
@@ -159,6 +159,11 @@ func _find_mount(player: Node) -> Node:
 	return real
 
 
+func _on_board(player: Node) -> bool:
+	var sk: Variant = player.get("skate")
+	return sk is Object and (sk as Object).has_method("shows_body") and (sk as Object).call("shows_body") == true
+
+
 func _hide_fp(real: Camera3D) -> void:
 	# Tag first-person arms/weapon meshes with a layer GunCam doesn't render.
 	for n in FP_NODES:
@@ -206,6 +211,19 @@ func _process(delta: float) -> void:
 		return
 	var real := _player.get("camera") as Camera3D
 	if real == null:
+		return
+
+	# On a skateboard the hands are empty and the game films the rider from behind: leave
+	# that view alone, the gun camera comes back when the ride ends.
+	if _on_board(_player):
+		if _cam != null and is_instance_valid(_cam):
+			_cam.queue_free()
+			_cam = null
+			_mount = null
+			_unhide_fp()
+			real.make_current()
+			if _player.has_method("_apply_view_mode"):
+				_player.call("_apply_view_mode")
 		return
 
 	var mount := _find_mount(_player)

@@ -11,7 +11,7 @@ Watch your fights back from any angle, save every recording, and give it a VHS c
 
 **[Download the latest release](https://github.com/mdoodm/hood-replay/releases/latest)** or read [how to install](#install)
 
-> **Beta 5 (v1.1.0-beta5).** Saved replays, the replay browser, the VHS filter and the settings window are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
+> **Beta 6 (v1.1.0-beta6).** Saved replays, the replay browser, the VHS filter and the settings window are new and haven't had as much testing as v1.0.1. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`). For the stable version, use [v1.0.1](https://github.com/mdoodm/hood-replay/releases/tag/v1.0.1).
 
 ---
 
@@ -50,7 +50,7 @@ A red blinking **REC [time/limit]** badge shows in the top right while you recor
 | 1 | Free-fly camera (WASD, Q/E, mouse, wheel for speed) |
 | 2 / 3 | Gun camera, forward or back at the shooter |
 | 4 | Orbit camera |
-| 5 | First person, with the game's own arms and weapon |
+| 5 | First person, with the game's own arms and weapon. On a skateboard or in third person: the camera the game used |
 | T | Next target character |
 | Shift or Ctrl + arrows, PgUp/PgDn | Adjust the mounted camera. F10 prints the offsets and F11 resets them |
 | H | Show or hide the timeline |
@@ -108,7 +108,7 @@ All gun camera keys except the Shift/Ctrl adjust keys can be changed in [Replay 
 
 You need **HOOD 0.14.38** or newer. The mod uses the game's own mod loader, so there's no `override.cfg` to edit and no "Unchecked scripts" notice.
 
-1. Download `hood-replay-v1.1.0-beta5.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest).
+1. Download `hood-replay-v1.1.0-beta6.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest).
 2. In HOOD's main menu, open **Mods** and click **Open mods folder**. Put the zip there as it is, or unzip it there so you get a `hood_replay` folder with `mod.json` inside.
    - That folder is `mods` next to `HOOD.exe` if you made one, otherwise `mods` in the game's user data folder (Windows: `%APPDATA%\Godot\app_userdata\HOOD\mods`; Steam on Linux: `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/mods`).
 3. In **Mods**, turn on **Instant Replay & Gun Cam**. The game asks once before it runs a mod's scripts. It lists two things this mod does:
@@ -162,6 +162,10 @@ When a mod key fires, the mod takes it, so the game and the gun camera don't als
 - NPCs and traffic that the game has removed since the moment you recorded can't come back.
 - Characters and cars in saved replays are rebuilt from the recorded models, so a few small cosmetic details can differ.
 - Replays saved by an older beta don't have the newer clothing, held item and door data. Record a new one.
+- Skateboard rides recorded before beta 6 play back without the board, and NPCs in those recordings can still glide. Record a new one.
+- The wheel trail behind a skateboard is not replayed.
+- The gun cam steps aside while you ride a skateboard and comes back when you step off.
+- The nearest 24 characters within 50 m are recorded. Other NPCs are hidden during a replay.
 - Props without their own scene file can't be rebuilt in a saved replay. The log counts them.
 - Sounds are reloaded from the game files. A game update that moves them makes them silent.
 - Replays saved in an older or newer format are refused, with a log line.

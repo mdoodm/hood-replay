@@ -28,7 +28,7 @@ extends Node
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta5"
+const VERSION := "1.1.0-beta6"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
@@ -40,14 +40,13 @@ const MAX_REC_MIN := 60.0
 const MAX_REC_MAX := 1800.0
 const MAX_REC_STEP := 60.0
 const HZ := 30.0
-const MAX_CHARS := 12
-const CHAR_RADIUS := 45.0
+const MAX_CHARS := 24
+const CHAR_RADIUS := 50.0
 const MAX_BODIES := 40
 const BODY_RADIUS := 40.0
 const MAX_VEH := 20      # vehicles are recorded separately so loose props can't crowd them out
 const VEH_RADIUS := 250.0
 const MAX_DOORS := 60
-const LIVE_NPC_HIDE_RADIUS := 80.0   # loaded replays hide live NPCs this close to the recording
 const DOOR_RADIUS := 80.0
 const SCAN_BUDGET := 1500
 
@@ -178,6 +177,7 @@ var _rec_val: Label               # limit readout in the browser
 var _unsaved := false  # the live recording has not been written to disk yet
 var _rec_fov := 75.0
 var _rec_cam_ok := false
+var _rec_tp := false   # the recorded view was filmed from outside (skateboard, third person)
 var _base_fov := 75.0
 
 # Rebindable keys: [id, label, default combo, scope]. A combo is a keycode plus modifier
@@ -894,6 +894,8 @@ func _toggle_record() -> void:
 
 
 func _process(delta: float) -> void:
+	if _state != S.RECORDING and not _awake.is_empty():
+		_let_all_rest()
 	_update_rec_hud()
 	if _vhs_wanted() != (_vhs_layer != null and is_instance_valid(_vhs_layer)):
 		_apply_vhs()
@@ -1071,7 +1073,10 @@ func _capture() -> void:
 	if player == null:
 		return
 	var origin: Vector3 = (player as Node3D).global_position
-	var chars := _nearest(_cand_chars, origin, CHAR_RADIUS, MAX_CHARS)
+	# Characters the game itself hides (parked, asleep, past their view range) aren't recorded.
+	var chars := _nearest(_cand_chars.filter(func(c) -> bool:
+		return is_instance_valid(c) and (c as Node3D).is_visible_in_tree()), origin, CHAR_RADIUS, MAX_CHARS)
+	_keep_animated(chars)
 	var own = player.get("character")
 	if own != null and is_instance_valid(own):
 		_rec_player_id = (own as Object).get_instance_id()
@@ -1105,10 +1110,12 @@ func _capture() -> void:
 				"worn": _worn_plain(n)}
 		elif (_meta[nid].get("worn", []) as Array).is_empty():
 			_meta[nid]["worn"] = _worn_plain(n)   # clothes may be put on after the first sighting
-		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key_for(n, player)]
+		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key_for(n, player),
+			_rig_xf(n), _board_state(n)]
 	var pcam := player.get("camera") as Camera3D
 	if pcam != null:
 		frame["cam"] = [pcam.global_transform, pcam.fov]  # exact first-person view
+		frame["tp"] = _filmed_from_outside(player)
 		if _clock >= _fp_next:
 			_fp_next = _clock + 0.5
 			_refresh_fp_nodes(pcam)
@@ -1162,7 +1169,50 @@ var _held_by_id: Dictionary = {}   # ids whose item we set through set_held_item
 var _held_saved: Dictionary = {}   # char id -> the game's own held nodes (restored on exit)
 
 
+# The game stops animating NPCs that are off camera while they keep walking, so a recording
+# would show them gliding in a stuck pose. While recording, the recorded NPCs count as on
+# screen (Npc._cull_visual animates a body without an on-screen notifier).
+var _awake: Dictionary = {}   # npc -> its on-screen notifier
+
+
+func _keep_animated(chars: Array) -> void:
+	var now := {}
+	for c in chars:
+		var vis := (c as Node).get_parent()
+		var npc: Node = vis.get_parent() if vis != null else null
+		if npc == null or not npc.is_in_group(&"npc"):
+			continue
+		now[npc] = true
+		if _awake.has(npc) or not npc.has_method("_apply_cull"):
+			continue
+		var notifier: Variant = npc.get("_screen")
+		if notifier is VisibleOnScreenNotifier3D:
+			_awake[npc] = notifier
+			npc.set("_screen", null)
+			npc.call("_apply_cull")
+	for npc in _awake.keys():
+		if not now.has(npc):
+			_let_rest(npc)
+
+
+func _let_rest(npc: Variant) -> void:
+	var notifier: Variant = _awake[npc]
+	_awake.erase(npc)
+	if is_instance_valid(npc) and is_instance_valid(notifier):
+		var vis: Variant = npc.get("visual")
+		if vis is Node3D:
+			(notifier as Node3D).visible = (vis as Node3D).visible
+		npc.set("_screen", notifier)
+
+
+func _let_all_rest() -> void:
+	for npc in _awake.keys():
+		_let_rest(npc)
+
+
 func _held_key_for(n: Node, player: Node) -> String:
+	if _riding(n):
+		return ""   # the board is under the feet, not in the hand
 	var key := _held_key(n)
 	if key != "" or player == null or player.get("character") != n:
 		return key
@@ -1174,6 +1224,127 @@ func _held_key_for(n: Node, player: Node) -> String:
 			key = "item:" + iid
 			_held_meta[key] = {"item": iid}
 	return key
+
+
+# ---- skateboard: the game leans, tilts and lifts the whole rig on a board, and places the
+# board under the feet in code, so neither is part of the bone pose.
+
+const BOARD_NODE := ^"Rig/Skateboard"
+const BOARD_SCENE := "res://assets/items/Skateboard/Skateboard.glb"
+var _boards: Dictionary = {}   # char id -> [board node the replay made, scene path]
+
+
+func _riding(n: Node) -> bool:
+	return n.has_method("skate_state") and String(n.call("skate_state")) != ""
+
+
+func _rig_xf(n: Node) -> Variant:
+	var rig := n.get_node_or_null(^"Rig") as Node3D
+	return rig.transform if rig != null else null
+
+
+func _board_state(n: Node) -> Variant:
+	# [transform under the rig, scene path, body twist], or null when not riding.
+	if not _riding(n):
+		return null
+	var board := n.get_node_or_null(BOARD_NODE) as Node3D
+	if board == null:
+		return null
+	var lean: Variant = n.get("_skate_lean")
+	return [board.transform, String(board.scene_file_path),
+		(float(lean) if lean != null else 0.0) * _board_lean(n)]
+
+
+func _board_lean(n: Node) -> float:
+	# How far this board lets the rider lean (longboards more or less than the street deck).
+	var stats: Variant = n.get("_skate_stats")
+	var k: Variant = (stats as Object).get("lean") if stats is Object else null
+	return float(k) if k != null else 1.0
+
+
+func _filmed_from_outside(player: Node) -> bool:
+	# The game's own camera shows the player's body: skateboard chase camera, third person,
+	# knocked down or dead. Same order as the game's Player._apply_view_mode.
+	if _says(player, "is_dead") or _says(player, "is_ragdolling"):
+		return true
+	if _says(player, "is_in_vehicle") or _says(player, "is_craft_view") \
+			or player.get("_screen_cam_on") == true \
+			or (player.get("_billiards_aim") == true and _says(player, "is_playing_billiards")):
+		return false
+	var sk: Variant = player.get("skate")
+	return (sk is Object and _says(sk, "shows_body")) or _says(player, "is_inventory_view") \
+		or _says(player, "is_third_person")
+
+
+func _says(o: Object, method: String) -> bool:
+	return o.has_method(method) and o.call(method) == true
+
+
+func _frame_from_outside(f: Dictionary) -> bool:
+	if f.has("tp"):
+		return f["tp"] == true
+	# Saved before 1.1.0-beta6: a camera well away from the player's head was a chase camera.
+	var own: Variant = (f["c"] as Dictionary).get(_rec_player_id)
+	return own is Array and ((own[0] as Transform3D).origin + Vector3(0, 1.2, 0)).distance_to(
+		(f["cam"][0] as Transform3D).origin) > 1.8
+
+
+func _apply_rig(n: Node3D, id, ra: Array, rb: Array, w: float) -> void:
+	# Older saved replays have no rig / board data (4 entries): leave those as they were.
+	if ra.size() < 6 or rb.size() < 6:
+		return
+	var rig := n.get_node_or_null(^"Rig") as Node3D
+	if rig == null:
+		return
+	if ra[4] is Transform3D and rb[4] is Transform3D:
+		rig.transform = (ra[4] as Transform3D).interpolate_with(rb[4], w)
+	var near: Variant = ra[5] if w < 0.5 else rb[5]
+	var both: bool = ra[5] is Array and rb[5] is Array and ra[5][1] == rb[5][1]
+	var lean := 0.0
+	if both:
+		lean = lerpf(ra[5][2], rb[5][2], w)
+	elif near is Array:
+		lean = near[2]
+	if n.get("_skate_lean") != null:
+		var k := _board_lean(n)
+		n.set("_skate_lean", lean / k if k > 0.001 else 0.0)
+	var mine: Variant = _boards.get(id)
+	if not (near is Array):
+		if mine != null and is_instance_valid(mine[0]):
+			(mine[0] as Node3D).visible = false
+		return
+	if mine == null or not is_instance_valid(mine[0]) or mine[1] != near[1]:
+		if mine != null and is_instance_valid(mine[0]):
+			(mine[0] as Node).queue_free()
+		_boards[id] = [_make_board(String(near[1]), rig), near[1]]
+		mine = _boards[id]
+	var board := mine[0] as Node3D
+	board.visible = true
+	board.transform = (ra[5][0] as Transform3D).interpolate_with(rb[5][0], w) if both else near[0]
+
+
+func _make_board(path: String, rig: Node3D) -> Node3D:
+	var ps: PackedScene = null
+	for p in [path, BOARD_SCENE]:
+		if ps == null and String(p).begins_with("res://") and ResourceLoader.exists(p):
+			ps = load(p) as PackedScene
+	var b: Node3D = (ps.instantiate() as Node3D) if ps != null else null
+	if b == null:
+		b = Node3D.new()
+	b.name = "ReplayBoard"
+	b.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	rig.add_child(b)
+	return b
+
+
+func _clear_boards() -> void:
+	for id in _boards:
+		var b = _boards[id][0]
+		if is_instance_valid(b):
+			if b.get_parent() != null:
+				b.get_parent().remove_child(b)
+			b.queue_free()
+	_boards.clear()
 
 
 func _held_key(n: Node) -> String:
@@ -1483,6 +1654,21 @@ func _start_replay() -> void:
 			var sk := _skeleton_of(n)
 			if sk != null:
 				st["bones"] = _read_bones(sk)
+			st["riding"] = _riding(n)
+			st["rig"] = _rig_xf(n)
+			st["lean"] = n.get("_skate_lean")
+			# The replay shows its own board; the game's one (and the hand it hides while
+			# riding) go back to how they were on exit.
+			var shown: Array = []
+			var gb := n.get_node_or_null(BOARD_NODE) as Node3D
+			if gb != null:
+				shown.append([gb, gb.visible])
+				gb.visible = false
+			var hand: Variant = n.get("hand_anchor")
+			if hand is Node3D and is_instance_valid(hand):
+				shown.append([hand, (hand as Node3D).visible])
+				(hand as Node3D).visible = true
+			st["shown"] = shown
 		# Distance culling: the game hides far vehicle models/wheels and gives meshes a
 		# visibility range. Override both for the replay and remember them.
 		var vl: Array = []
@@ -1732,6 +1918,30 @@ func _stop_replay() -> void:
 			for c in st["tr"]:
 				if is_instance_valid(c[0]):
 					(c[0] as GeometryInstance3D).transparency = c[1]
+		var riding := _riding(n)
+		if st.has("riding") and st["riding"] != riding:
+			# Knocked off the board while the replay was open (co-op keeps running): put the
+			# body in its new state, not the one from before the replay.
+			var bd := n.get_node_or_null(BOARD_NODE) as Node3D
+			if bd != null:
+				bd.visible = riding
+			var hd: Variant = n.get("hand_anchor")
+			if hd is Node3D and is_instance_valid(hd):
+				(hd as Node3D).visible = not riding
+			for k in ["rig", "lean", "shown"]:
+				st.erase(k)
+			if not riding and n.has_method("_drop_skate"):
+				n.call("_drop_skate")   # rig upright, no lean
+		if st.get("rig") is Transform3D:
+			var rg := n.get_node_or_null(^"Rig") as Node3D
+			if rg != null:
+				rg.transform = st["rig"]
+		if st.get("lean") != null:
+			n.set("_skate_lean", st["lean"])
+		if st.has("shown"):
+			for c in st["shown"]:
+				if is_instance_valid(c[0]):
+					(c[0] as Node3D).visible = c[1]
 		if st.has("sim"):
 			var skr := _skeleton_of(n)
 			var simr = skr.get_node_or_null(^"Ragdoll") if skr != null else null
@@ -1741,6 +1951,7 @@ func _stop_replay() -> void:
 			var sk := _skeleton_of(n)
 			if sk != null:
 				_write_bones(sk, st["bones"], st["bones"], 0.0)
+	_clear_boards()
 	_restore_held()
 	for wid in _wheels_live:
 		if is_instance_id_valid(wid):
@@ -2042,6 +2253,12 @@ func _refresh_body_and_item() -> void:
 	if _player == null:
 		return
 	_own_hidden.clear()
+	# The wheel trail behind a board that is still rolling would hang on the street.
+	for pl in get_tree().get_nodes_in_group(&"player"):
+		var trail := (pl as Node).get_node_or_null(^"Skate/Trail") as Node3D
+		if trail != null:
+			_own_hidden.append([trail, trail.visible])
+			trail.visible = false
 	if _loaded:
 		# The live player is not part of a loaded replay: hide it (restored on exit).
 		for k in [&"body_visual", &"character"]:
@@ -2104,6 +2321,7 @@ func _apply_time(t_rel: float) -> void:
 	if _rec_cam_ok:
 		_rec_cam = (a["cam"][0] as Transform3D).interpolate_with(b["cam"][0], w)
 		_rec_fov = lerpf(a["cam"][1], b["cam"][1], w)
+		_rec_tp = _frame_from_outside(a if w < 0.5 else b)
 
 	# Vehicle wheels: local transforms carry steering, spin and suspension travel.
 	for wid in _wheel_nodes:
@@ -2157,6 +2375,7 @@ func _apply_time(t_rel: float) -> void:
 			tb = eb if eb != null else ea
 		n.global_transform = ta.interpolate_with(tb, w)
 		if kind == "c":
+			_apply_rig(n, id, ea if ea != null else eb, eb if eb != null else ea, w)
 			var sk := _skeleton_of(n)
 			if sk != null:
 				var ba: PackedFloat32Array = (ea if ea != null else eb)[1]
@@ -2336,6 +2555,13 @@ func _update_camera(delta: float) -> void:
 
 
 func _first_person(tgt: Node3D) -> void:
+	if _is_own(_target_id) and _rec_cam_ok and _rec_tp:
+		# On a skateboard (or in third person) the game films the player from behind:
+		# the recorded camera as it was, with the body in view.
+		_set_fp_view(false)
+		_cam.global_transform = _rec_cam
+		_cam.fov = _rec_fov
+		return
 	if _is_own(_target_id) and _rec_cam_ok:
 		# the player's exact recorded view (position, look direction, aim zoom)
 		# Pushed forward out of the head model (the eye point is inside the skull mesh).
@@ -2557,6 +2783,7 @@ func _world_begin() -> void:
 		while p != null:
 			_driven[p.get_instance_id()] = true
 			p = p.get_parent()
+	_hide_live_npcs()
 	if _loaded:
 		_hide_live_duplicates()
 	_pv = null
@@ -2594,7 +2821,6 @@ func _hide_live_duplicates() -> void:
 			if xf is Transform3D:
 				firsts.append([String(meta.get("scene", "")), (xf as Transform3D).origin, 2.5 if kind == "v" else 1.0])
 				break
-	_hide_live_npcs()
 	if firsts.is_empty():
 		return
 	for n in get_tree().root.find_children("*", "RigidBody3D", true, false):
@@ -2614,29 +2840,18 @@ func _hide_live_duplicates() -> void:
 
 
 func _hide_live_npcs() -> void:
-	# Every recorded character is rebuilt as a stand-in, so the real NPCs that happen to be
-	# standing around the recording area now would show up as extra, upright copies (most
-	# visibly when a stand-in ragdolls and uncovers the live NPC behind it).
-	var pts: Array = []
-	for idx in [0, _frames.size() / 2, _frames.size() - 1]:
-		var o: Variant = (_frames[idx] as Dictionary).get("o")
-		if o is Vector3:
-			pts.append(o)
-	if pts.is_empty():
-		return
+	# The game is paused, so an NPC the replay doesn't drive would stand frozen in the street:
+	# people outside the recorded area, or (saved replay) the live copies of rebuilt ones.
 	var hidden := 0
 	for n in get_tree().get_nodes_in_group(&"npc"):
 		if not (n is Node3D) or not (n as Node3D).visible or _driven.has(n.get_instance_id()):
 			continue
-		for pt in pts:
-			if (n as Node3D).global_position.distance_to(pt) <= LIVE_NPC_HIDE_RADIUS:
-				_dupe_hidden.append([n, true])
-				(n as Node3D).visible = false
-				_driven[n.get_instance_id()] = true   # keep the culling ticks from showing it again
-				hidden += 1
-				break
+		_dupe_hidden.append([n, true])
+		(n as Node3D).visible = false
+		_driven[n.get_instance_id()] = true   # keep the culling ticks from showing it again
+		hidden += 1
 	if hidden > 0:
-		print(TAG, "hid ", hidden, " live NPCs near the recording (their recorded copies are shown)")
+		print(TAG, "hid ", hidden, " NPCs that are not in the recording")
 
 
 func _world_tick(delta: float) -> void:
@@ -2717,6 +2932,7 @@ var _save_thread: Thread
 
 
 func _exit_tree() -> void:
+	_let_all_rest()
 	if _save_thread != null and _save_thread.is_started():
 		_save_thread.wait_to_finish()
 
