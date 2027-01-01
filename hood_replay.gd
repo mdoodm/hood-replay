@@ -21,14 +21,14 @@ extends Node
 ## Recorded: the player and nearby NPC characters (global transform + every bone pose)
 ## and nearby RigidBody3D/vehicles (transform), plus shot effects.
 ##
-## Saved replays (beta):
+## Saved replays:
 ##   F5   save the current recording to <game folder>/replays (auto name)
 ##   Esc menu -> "Replays" tile: browser to play / rename / delete saved replays.
 ## A loaded replay can't drive the original nodes (they belong to another session),
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta7"
+const VERSION := "1.1.1"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
@@ -3834,7 +3834,7 @@ func _build_frame(title: String, min_size: Vector2) -> VBoxContainer:
 
 	var head := HBoxContainer.new()
 	head.add_child(_br_label(title, 24))
-	head.add_child(_br_label("   beta " + VERSION, 13, 0.5))
+	head.add_child(_br_label("   v" + VERSION, 13, 0.5))
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(spacer)

@@ -11,7 +11,7 @@ Watch your fights back from any angle, save every recording, and give it a VHS c
 
 **[Download the latest release](https://github.com/mdoodm/hood-replay/releases/latest)** or read [how to install](#install)
 
-> **Beta 7 (v1.1.0-beta7).** Saved replays, the replay browser, the VHS filter and the settings window are new and still being tested. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`).
+> **v1.1.1** adds saved replays, the replay browser, the VHS filter and the settings window. If something breaks, [open an issue](https://github.com/mdoodm/hood-replay/issues/new) with `logs/godot.log` (the lines that start with `[Replay]`).
 
 ---
 
@@ -108,7 +108,7 @@ All gun camera keys except the Shift/Ctrl adjust keys can be changed in [Replay 
 
 You need **HOOD 0.14.38** or newer. The mod uses the game's own mod loader, so there's no `override.cfg` to edit and no "Unchecked scripts" notice.
 
-1. Download `hood-replay-v1.1.0-beta7.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest).
+1. Download `hood-replay-v1.1.1.zip` from the [latest release](https://github.com/mdoodm/hood-replay/releases/latest).
 2. In HOOD's main menu, open **Mods** and click **Open mods folder**. Put the zip there as it is, or unzip it there so you get a `hood_replay` folder with `mod.json` inside.
    - That folder is `mods` next to `HOOD.exe` if you made one, otherwise `mods` in the game's user data folder (Windows: `%APPDATA%\Godot\app_userdata\HOOD\mods`; Steam on Linux: `<steam library>/steamapps/compatdata/5165390/pfx/drive_c/users/steamuser/AppData/Roaming/Godot/app_userdata/HOOD/mods`).
 3. In **Mods**, turn on **Instant Replay & Gun Cam**. The game asks once before it runs a mod's scripts. It lists two things this mod does:
