@@ -1,7 +1,7 @@
 {
 	"id": "hood_replay",
 	"name": "Instant Replay & Gun Cam",
-	"version": "1.1.0-beta6",
+	"version": "1.1.0-beta7",
 	"author": "mdoodm",
 	"description": "Watch your fights back from any angle. Records the last 60 s; every recording is saved and can be browsed, renamed and played from the Esc menu (Replays). Free-fly, orbit, gun and first-person cameras, slow motion, an optional VHS filter, and a weapon-mounted gun camera. Esc menu > Replay Settings for the auto-stop, filter and every key binding. Client only and visual only: other players don't need it. Mod Guard lists two things: replays are saved in a 'replays' folder next to HOOD.exe, and the Open folder button opens that folder.",
 	"entry": "main.gd",

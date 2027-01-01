@@ -28,10 +28,11 @@ extends Node
 ## so it drives proxy characters / vehicles / props rebuilt from the recorded scene paths.
 
 const TAG := "[Replay] "
-const VERSION := "1.1.0-beta6"
+const VERSION := "1.1.0-beta7"
 const SAVE_FORMAT := 1
 const SAVE_EXT := "hreplay"
 const PV_PATH := "res://scripts/core/player_views.gd"   # the game's culling viewpoint helper
+const RAIL_PATH := "res://scripts/world/crowd_rail.gd"   # 0.15+: far pedestrians without an NPC
 const CHAR_SCENE := "res://scenes/characters/base_character.tscn"
 const KEEP_SECONDS := 60.0
 const CFG_PATH := "user://hood_replay.cfg"
@@ -449,6 +450,30 @@ func _on_proj_exit(ev: Dictionary, n: Node) -> void:
 	if is_instance_valid(n) and n is Node3D:
 		ev["p1"] = (n as Node3D).global_position
 		ev["end"] = maxf(_clock, float(ev["t"]) + 0.03)
+
+
+var _gun_ms := 0            # when the recording started (engine clock)
+var _gun_began: Dictionary = {}   # voice id -> start time of the shot last seen on it
+
+
+func _poll_gunfire() -> void:
+	# 0.15+: layered gunshots play on a fixed set of reused voices ("Gunfire" in the world's
+	# viewport), so no new node appears. Each voice notes when its shot began.
+	var pl := _local_player()
+	var pool: Node = pl.get_viewport().get_node_or_null(^"Gunfire") if pl != null and pl.is_inside_tree() else null
+	if pool == null:
+		return
+	for p in pool.get_children():
+		if not (p is AudioStreamPlayer3D) or not p.playing or p.stream == null:
+			continue
+		var began := int(p.get_meta(&"began", 0))
+		var vid: int = p.get_instance_id()
+		if began < _gun_ms or _gun_began.get(vid, -1) == began:
+			continue
+		_gun_began[vid] = began
+		_events.append({"t": _clock, "kind": "snd", "stream": p.stream, "vol": p.volume_db,
+			"pitch": p.pitch_scale, "maxd": p.max_distance, "unit": p.unit_size,
+			"pos": p.global_position, "att": p.attenuation_model, "pan": p.panning_strength})
 
 
 func _poll_pooled() -> void:
@@ -878,6 +903,8 @@ func _toggle_record() -> void:
 	_rec_player_id = 0
 	_events.clear()
 	_prev_state.clear()
+	_gun_ms = Time.get_ticks_msec()
+	_gun_began.clear()
 	_scan_stack.clear()
 	_found_chars = []
 	_found_bodies = []
@@ -894,7 +921,7 @@ func _toggle_record() -> void:
 
 
 func _process(delta: float) -> void:
-	if _state != S.RECORDING and not _awake.is_empty():
+	if _state != S.RECORDING and not (_awake.is_empty() and _rail_awake.is_empty()):
 		_let_all_rest()
 	_update_rec_hud()
 	if _vhs_wanted() != (_vhs_layer != null and is_instance_valid(_vhs_layer)):
@@ -904,6 +931,7 @@ func _process(delta: float) -> void:
 	elif _state == S.RECORDING:
 		_scan_step()
 		_poll_pooled()
+		_poll_gunfire()
 		_clock += delta
 		if _local_player() == null:
 			_no_player_t += delta
@@ -977,6 +1005,9 @@ func _worn_plain(n: Node) -> Array:
 				continue
 			out.append({"slot": String(piece.get("slot", "")), "bone": String(piece.get("bone", "")),
 				"scene": path, "tint": piece.get("tint", Color.WHITE), "grey": bool(piece.get("grey", false))})
+			var mat: Variant = piece.get("skinned_material")   # 0.15+: gang uniforms
+			if mat is Resource and String((mat as Resource).resource_path).begins_with("res://"):
+				out[-1]["mat"] = String((mat as Resource).resource_path)
 	return out
 
 
@@ -994,6 +1025,9 @@ func _worn_pieces_from(worn: Array) -> Array:
 		pieces.append({"slot": StringName(String(w.get("slot", ""))), "scene": scn,
 			"bone": StringName(String(w.get("bone", ""))), "tint": w.get("tint", Color.WHITE),
 			"grey": bool(w.get("grey", false))})
+		var mat := String(w.get("mat", ""))
+		if mat.begins_with("res://") and ResourceLoader.exists(mat):
+			pieces[-1]["skinned_material"] = load(mat)
 	return pieces
 
 
@@ -1053,6 +1087,141 @@ func _presnap_of(sk: Skeleton3D) -> PreSnap:
 	return m
 
 
+# ---- fishing (0.15+): a modifier on the skeleton poses the arms and carries the rod and the
+# fish in code, so neither is part of the animation pose.
+
+var _rods: Dictionary = {}   # owner key -> {"sk": skeleton, "nodes": [[node, scene path]]}
+
+
+func _angler_of(sk: Skeleton3D) -> Node3D:
+	if sk == null:
+		return null
+	for i in range(sk.get_child_count() - 1, -1, -1):
+		var c := sk.get_child(i)
+		if c is SkeletonModifier3D and c.get("rod") is MeshInstance3D and not c.is_queued_for_deletion():
+			return c as Node3D
+	return null
+
+
+func _postsnap_of(sk: Skeleton3D) -> PreSnap:
+	# The pose after every modifier: has to stay the last one.
+	var m := sk.get_node_or_null(^"ReplayPostSnap") as PreSnap
+	if m == null:
+		m = PreSnap.new()
+		m.name = "ReplayPostSnap"
+		sk.add_child(m)
+	elif m.get_index() != sk.get_child_count() - 1:
+		sk.move_child(m, -1)
+		m.pose = PackedFloat32Array()   # taken before the rod's modifier ran
+	return m
+
+
+func _rod_state(angler: Node3D) -> Array:
+	# [[scene path, transform under the skeleton]] of the rod and what hangs on it.
+	var out: Array = []
+	for k in ["rod", "_prop"]:
+		var m: Variant = angler.get(k)
+		if m is Node3D and is_instance_valid(m) and (m as Node3D).visible and (m as Node).scene_file_path != "":
+			out.append([String((m as Node).scene_file_path), angler.transform * (m as Node3D).transform])
+	return out
+
+
+const ANGLER_TP := "res://assets/FishingAnimations/angler_tp.tres"
+
+
+func _own_rod(sk: Skeleton3D, bones: PackedFloat32Array) -> Array:
+	# In first person the game poses only the arms on the camera. Seen from outside the body
+	# would stand there empty-handed: pose it like the game poses other players' anglers.
+	# Writes into a copy of bones; returns [bones, rod state], or [] when not fishing.
+	var fpa: Node3D = null
+	for fsk in _fp_skels:
+		if fpa == null and is_instance_valid(fsk):
+			fpa = _angler_of(fsk)
+	if fpa == null or bones.size() != sk.get_bone_count() * 10 or not ResourceLoader.exists(ANGLER_TP):
+		return []
+	var rod: Node3D = fpa.get("rod")
+	var lib := load(ANGLER_TP) as AnimationLibrary
+	var phase: Variant = fpa.get("_phase")
+	var at: Variant = fpa.get("_time")
+	if lib == null or not rod.visible or phase == null or at == null or not lib.has_animation(StringName(phase)):
+		return []
+	var out := bones.duplicate()
+	var clip := lib.get_animation(StringName(phase))
+	for i in clip.get_track_count():
+		var path := clip.track_get_path(i)
+		if clip.track_get_type(i) != Animation.TYPE_ROTATION_3D or path.get_subname_count() == 0:
+			continue
+		var bone := String(path.get_subname(0))
+		var bi := sk.find_bone(bone)
+		if bi < 0:
+			continue
+		var q := clip.rotation_track_interpolate(i, minf(float(at), clip.length)).normalized()
+		var o := bi * 10 + 3
+		if bone in ["body", "upperleg.l", "upperleg.r"]:   # on top of the walk, as in the game
+			q = Quaternion(out[o], out[o + 1], out[o + 2], out[o + 3]) \
+				* (sk.get_bone_rest(bi).basis.get_rotation_quaternion().inverse() * q)
+		out[o] = q.x
+		out[o + 1] = q.y
+		out[o + 2] = q.z
+		out[o + 3] = q.w
+	# [scene path, transform, bone it hangs on, (fish) point in that hand]
+	var grip := Basis(Vector3.BACK, deg_to_rad(-22.0)) * Basis(Vector3.RIGHT, deg_to_rad(-185.0))
+	var state: Array = [[String(rod.scene_file_path), Transform3D(grip, Vector3(-0.01, 0.068, 0)), "hand.r"]]
+	var fish: Variant = fpa.get("_prop")
+	if fish is Node3D and is_instance_valid(fish) and (fish as Node3D).visible:
+		var jaw: Variant = fpa.get("_jaw")
+		var fb := Basis(Vector3.UP, PI) * Basis(Vector3.FORWARD, -2.01)
+		state.append([String((fish as Node).scene_file_path),
+			Transform3D(fb, -fb.x * (float(jaw) if jaw != null else 0.0)), "hand.l", Vector3(0.01, 0.068, 0)])
+	return [out, state]
+
+
+func _apply_rod(key: Variant, sk: Skeleton3D, state: Variant) -> void:
+	var want: Array = state if state is Array else []
+	var mine: Dictionary = _rods.get(key, {})
+	if want.is_empty() and mine.is_empty():
+		return
+	var nodes: Array = mine.get("nodes", [])
+	var same: bool = mine.get("sk") == sk and nodes.size() == want.size()
+	if same:
+		for i in want.size():
+			same = same and nodes[i][1] == want[i][0] and is_instance_valid(nodes[i][0])
+	if not same:
+		_free_rod(key)
+		nodes = []
+		for w in want:
+			var path := String(w[0])
+			var ps := load(path) as PackedScene if path.begins_with("res://") and ResourceLoader.exists(path) else null
+			var n := ps.instantiate() as Node3D if ps != null else null
+			if n == null:
+				n = Node3D.new()
+			n.name = "ReplayRod"
+			n.process_mode = Node.PROCESS_MODE_DISABLED
+			n.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+			sk.add_child(n)
+			nodes.append([n, path])
+		if not nodes.is_empty():
+			_rods[key] = {"sk": sk, "nodes": nodes}
+	for i in want.size():
+		var xf: Transform3D = want[i][1]
+		if (want[i] as Array).size() > 2:
+			var bi := sk.find_bone(String(want[i][2]))
+			if bi >= 0:
+				var hand := sk.get_bone_global_pose(bi).orthonormalized()
+				xf = Transform3D(xf.basis, hand * (want[i][3] as Vector3) + xf.origin) \
+					if (want[i] as Array).size() > 3 else hand * xf
+		(nodes[i][0] as Node3D).transform = xf
+
+
+func _free_rod(key: Variant) -> void:
+	for e in (_rods.get(key, {}) as Dictionary).get("nodes", []):
+		if is_instance_valid(e[0]):
+			if (e[0] as Node).get_parent() != null:
+				(e[0] as Node).get_parent().remove_child(e[0])
+			(e[0] as Node).queue_free()
+	_rods.erase(key)
+
+
 func _nearest(list: Array, origin: Vector3, radius: float, cap: int) -> Array:
 	var scored: Array = []
 	for n in list:
@@ -1087,7 +1256,12 @@ func _capture() -> void:
 	for n in chars:
 		var sk := _skeleton_of(n)
 		var bones := PackedFloat32Array()
-		if sk != null:
+		var angler := _angler_of(sk)
+		var rod: Variant = null
+		if angler != null:
+			rod = _rod_state(angler)
+			bones = _postsnap_of(sk).pose.duplicate()
+		if sk != null and bones.is_empty():
 			# Living characters: record the pose *before* the game's aim modifier runs
 			# (so replay can re-apply the look pitch once). Ragdolls: global pose.
 			var snap := _presnap_of(sk)
@@ -1096,8 +1270,15 @@ func _capture() -> void:
 				bones = snap.pose.duplicate()
 			else:
 				bones = _read_bones_global(sk)
+		if rod == null and sk != null and n == own:
+			var mine := _own_rod(sk, bones)
+			if not mine.is_empty():
+				bones = mine[0]
+				rod = mine[1]
 		var aim = null
-		if n.get("_look_pitch") != null:
+		if angler != null and not _postsnap_of(sk).pose.is_empty():
+			pass   # that pose has the look in it already
+		elif n.get("_look_pitch") != null:
 			aim = [n.get("_look_pitch"), n.get("_look_yaw"), n.get("_body_yaw"), n.get("_armed")]
 		var nid: int = n.get_instance_id()
 		if not _meta.has(nid):
@@ -1112,6 +1293,8 @@ func _capture() -> void:
 			_meta[nid]["worn"] = _worn_plain(n)   # clothes may be put on after the first sighting
 		frame["c"][nid] = [(n as Node3D).global_transform, bones, aim, _held_key_for(n, player),
 			_rig_xf(n), _board_state(n)]
+		if rod != null:
+			frame["c"][nid].append(rod)
 	var pcam := player.get("camera") as Camera3D
 	if pcam != null:
 		frame["cam"] = [pcam.global_transform, pcam.fov]  # exact first-person view
@@ -1120,6 +1303,10 @@ func _capture() -> void:
 			_fp_next = _clock + 0.5
 			_refresh_fp_nodes(pcam)
 		frame["fp"] = _capture_fp()  # first-person arms / weapon animation
+		for i in _fp_skels.size():
+			var fpa := _angler_of(_fp_skels[i]) if is_instance_valid(_fp_skels[i]) else null
+			if fpa != null:
+				frame["fprod"] = [i, _rod_state(fpa)]
 	for n in _nearest(_cand_bodies, origin, BODY_RADIUS, MAX_BODIES):
 		var bid: int = n.get_instance_id()
 		frame["b"][bid] = (n as Node3D).global_transform
@@ -1193,6 +1380,52 @@ func _keep_animated(chars: Array) -> void:
 	for npc in _awake.keys():
 		if not now.has(npc):
 			_let_rest(npc)
+	_keep_rail_animated(chars)
+
+
+# 0.15+: a pedestrian nobody is near has no NPC, only a row in the game's CrowdRail and a rig
+# on a plain node ("picture"). Same off-camera rule, other owner.
+var _rail_awake: Dictionary = {}   # row -> its on-screen notifier
+
+
+func _rail() -> Node:
+	if not ResourceLoader.exists(RAIL_PATH):
+		return null
+	var scr := load(RAIL_PATH) as Script
+	var cur: Variant = scr.get("current") if scr != null else null
+	return cur as Node if is_instance_valid(cur) else null
+
+
+func _keep_rail_animated(chars: Array) -> void:
+	var now := {}
+	var rail := _rail()
+	var rows: Variant = rail.get("_live") if rail != null else null
+	if rows is Array and not (rows as Array).is_empty():
+		var want := {}
+		for c in chars:
+			want[(c as Object).get_instance_id()] = true
+		for row in rows:
+			var vis: Variant = row.get("vis")
+			if not is_instance_valid(vis) or not want.has((vis as Object).get_instance_id()):
+				continue
+			now[row] = true
+			var notifier: Variant = row.get("screen")
+			if is_instance_valid(notifier):
+				_rail_awake[row] = notifier
+				row.set("screen", null)
+				(vis as Node).process_mode = Node.PROCESS_MODE_INHERIT
+	for row in _rail_awake.keys():
+		if not now.has(row):
+			_let_rail_rest(row)
+
+
+func _let_rail_rest(row: Object) -> void:
+	var notifier: Variant = _rail_awake[row]
+	_rail_awake.erase(row)
+	# The rig may have gone to another row, or to a real NPC, since.
+	if is_instance_valid(notifier) and row.get("screen") == null \
+			and is_instance_valid(row.get("body")) and (notifier as Node).get_parent() == row.get("body"):
+		row.set("screen", notifier)
 
 
 func _let_rest(npc: Variant) -> void:
@@ -1208,6 +1441,8 @@ func _let_rest(npc: Variant) -> void:
 func _let_all_rest() -> void:
 	for npc in _awake.keys():
 		_let_rest(npc)
+	for row in _rail_awake.keys():
+		_let_rail_rest(row)
 
 
 func _held_key_for(n: Node, player: Node) -> String:
@@ -1268,6 +1503,7 @@ func _filmed_from_outside(player: Node) -> bool:
 	if _says(player, "is_dead") or _says(player, "is_ragdolling"):
 		return true
 	if _says(player, "is_in_vehicle") or _says(player, "is_craft_view") \
+			or _says(player, "is_at_station") \
 			or player.get("_screen_cam_on") == true \
 			or (player.get("_billiards_aim") == true and _says(player, "is_playing_billiards")):
 		return false
@@ -1498,6 +1734,9 @@ func _refresh_fp_nodes(cam: Camera3D) -> void:
 			continue
 		nodes.append(root)
 		for c in root.find_children("*", "Node3D", true, false):
+			if c is SkeletonModifier3D or c.get_parent() is SkeletonModifier3D \
+					or String(c.name).begins_with("ReplayRod"):
+				continue   # the fishing rod is recorded on its own (_rod_state)
 			nodes.append(c)
 			if c is Skeleton3D:
 				skels.append(c)
@@ -1518,7 +1757,13 @@ func _capture_fp() -> Array:
 			xfs.append(Transform3D.IDENTITY)
 	var bones: Array = []
 	for sk in _fp_skels:
-		bones.append(_read_bones(sk) if is_instance_valid(sk) else PackedFloat32Array())
+		var b := PackedFloat32Array()
+		if is_instance_valid(sk):
+			if _state == S.RECORDING and _angler_of(sk) != null:
+				b = _postsnap_of(sk).pose.duplicate()
+			if b.is_empty():
+				b = _read_bones(sk)
+		bones.append(b)
 	return [_fp_nodes, xfs, vis, _fp_skels, bones]
 
 
@@ -1624,6 +1869,8 @@ func _start_replay() -> void:
 		if n == null:
 			continue
 		var st := {"xf": n.global_transform, "vis": n.visible, "kind": ids[id]}
+		if ids[id] == "c":
+			st["lxf"] = n.transform
 		# The game uses physics interpolation; with physics paused the drawn pose would
 		# be stale (cars invisible / offset). Draw the transforms we set exactly.
 		st["pim"] = n.physics_interpolation_mode
@@ -1896,7 +2143,11 @@ func _stop_replay() -> void:
 		if n == null:
 			continue
 		var st: Dictionary = _live[id]
-		n.global_transform = st["xf"]
+		if st.has("lxf"):
+			# Under its body: in co-op the body may have moved, or changed, meanwhile.
+			n.transform = st["lxf"]
+		else:
+			n.global_transform = st["xf"]
 		n.visible = st["vis"]
 		if st.has("pim"):
 			n.physics_interpolation_mode = st["pim"]
@@ -1952,6 +2203,8 @@ func _stop_replay() -> void:
 			if sk != null:
 				_write_bones(sk, st["bones"], st["bones"], 0.0)
 	_clear_boards()
+	for k in _rods.keys():
+		_free_rod(k)
 	_restore_held()
 	for wid in _wheels_live:
 		if is_instance_id_valid(wid):
@@ -2066,6 +2319,9 @@ func _spawn_event(ev: Dictionary) -> void:
 			p.pitch_scale = ev["pitch"]
 			p.max_distance = ev["maxd"]
 			p.unit_size = ev["unit"]
+			if ev.has("att"):
+				p.attenuation_model = int(ev["att"]) as AudioStreamPlayer3D.AttenuationModel
+				p.panning_strength = float(ev["pan"])
 			p.bus = &"Sfx"
 			world.add_child(p)
 			p.global_position = ev["pos"]
@@ -2259,6 +2515,19 @@ func _refresh_body_and_item() -> void:
 		if trail != null:
 			_own_hidden.append([trail, trail.visible])
 			trail.visible = false
+		# 0.15+: sparks of a grind in progress, and the rod of someone fishing right now
+		# (the replay shows its own).
+		var live_fx: Array = [(pl as Node).get_node_or_null(^"GrindSparks")]
+		var pch: Variant = pl.get("character")
+		if pch is Node and is_instance_valid(pch):
+			live_fx.append(_angler_of(_skeleton_of(pch)))
+		for fsk in _fp_skels:
+			if is_instance_valid(fsk) and pl == _player:
+				live_fx.append(_angler_of(fsk))
+		for fx in live_fx:
+			if fx is Node3D:
+				_own_hidden.append([fx, (fx as Node3D).visible])
+				(fx as Node3D).visible = false
 	if _loaded:
 		# The live player is not part of a loaded replay: hide it (restored on exit).
 		for k in [&"body_visual", &"character"]:
@@ -2316,7 +2585,13 @@ func _apply_time(t_rel: float) -> void:
 	var span := float(b["t"]) - float(a["t"])
 	var w := 0.0 if span <= 0.0001 else clampf((t_abs - float(a["t"])) / span, 0.0, 1.0)
 	if _mode == 5 and a.has("fp") and b.has("fp"):
-		_apply_fp(a["fp"] if w < 0.5 else b["fp"])
+		var ff: Dictionary = a if w < 0.5 else b
+		_apply_fp(ff["fp"])
+		var fr: Variant = ff.get("fprod")
+		var fsks: Array = ff["fp"][3]
+		for fi in fsks.size():
+			if is_instance_valid(fsks[fi]) and fsks[fi] is Skeleton3D:
+				_apply_rod("fp%d" % fi, fsks[fi], fr[1] if fr is Array and int(fr[0]) == fi else null)
 	_rec_cam_ok = a.has("cam") and b.has("cam")
 	if _rec_cam_ok:
 		_rec_cam = (a["cam"][0] as Transform3D).interpolate_with(b["cam"][0], w)
@@ -2373,6 +2648,8 @@ func _apply_time(t_rel: float) -> void:
 		else:
 			ta = ea if ea != null else eb
 			tb = eb if eb != null else ea
+		if kind == "c" and ta.origin.distance_squared_to(tb.origin) > 36.0:
+			tb = ta   # moved, or the rig was given to someone else: no slide across the street
 		n.global_transform = ta.interpolate_with(tb, w)
 		if kind == "c":
 			_apply_rig(n, id, ea if ea != null else eb, eb if eb != null else ea, w)
@@ -2396,6 +2673,8 @@ func _apply_time(t_rel: float) -> void:
 					n.set("_armed", aa[3])
 					n.set("_hit_bone", -1)
 					n.call("apply_aim_to_skeleton", sk)
+				var rs: Array = ra if w < 0.5 else rb
+				_apply_rod(id, sk, rs[6] if rs.size() > 6 else null)   # last: it hangs on the posed hand
 
 
 func _read_bones(sk: Skeleton3D) -> PackedFloat32Array:
@@ -2850,6 +3129,15 @@ func _hide_live_npcs() -> void:
 		(n as Node3D).visible = false
 		_driven[n.get_instance_id()] = true   # keep the culling ticks from showing it again
 		hidden += 1
+	# 0.15+: the same for far pedestrians that have no NPC.
+	var rail := _rail()
+	var bodies: Variant = rail.get("_bodies") if rail != null else null
+	if bodies is Node and is_instance_valid(bodies):
+		for bd in (bodies as Node).get_children():
+			if bd is Node3D and (bd as Node3D).visible and not _driven.has(bd.get_instance_id()):
+				_dupe_hidden.append([bd, true])
+				(bd as Node3D).visible = false
+				hidden += 1
 	if hidden > 0:
 		print(TAG, "hid ", hidden, " NPCs that are not in the recording")
 
@@ -2918,6 +3206,14 @@ func _world_end() -> void:
 	for pair in _dupe_hidden:
 		if is_instance_valid(pair[0]):
 			(pair[0] as Node3D).visible = pair[1]
+	# Co-op keeps running: a pedestrian put away during the replay stays put away.
+	var rail := _rail()
+	var spare: Variant = rail.get("_pool") if rail != null else null
+	if spare is Dictionary:
+		for kept in (spare as Dictionary).values():
+			for bd in kept:
+				if is_instance_valid(bd):
+					(bd as Node3D).visible = false
 	_dupe_hidden.clear()
 	_cull_queue.clear()
 	_cull_cars.clear()
@@ -3264,6 +3560,11 @@ func _play_loaded(d: Dictionary, title: String) -> void:
 	var here := _map_name()
 	if rec_map != "" and here != "" and rec_map != here:
 		print(TAG, "note: replay recorded on ", rec_map, ", current map is ", here)
+	var gv := String(d.get("game_version", ""))
+	var gnow := String(ProjectSettings.get_setting("application/config/version", ""))
+	if gv != "" and gv.get_slice(".", 0) + "." + gv.get_slice(".", 1) \
+			!= gnow.get_slice(".", 0) + "." + gnow.get_slice(".", 1):
+		_notify("Recorded on HOOD %s. The city may have changed since." % gv, true)
 	print(TAG, "playing saved replay '", title, "' (mod ", d.get("mod_version", "?"), ", ",
 		(d["frames"] as Array).size(), " frames)")
 	_start_replay()
@@ -3323,9 +3624,35 @@ func _pause_menu_poll(delta: float) -> void:
 		if _pause_ref != null and is_instance_valid(_pause_ref):
 			_pause_tile.custom_minimum_size = _pause_ref.custom_minimum_size
 			_pause_tile2.custom_minimum_size = _pause_ref.custom_minimum_size
+			_fit_pause_list(pw)
 		return
 	if not _pause_failed:
 		_inject_pause_tiles(pw)
+
+
+func _fit_pause_list(pw: Control) -> void:
+	# 0.15+: the menu is one column. It shares the height between its own rows only, and links
+	# only those for the keyboard and pad: do both again with ours in it.
+	var list := _pause_ref.get_parent()
+	if not (list is VBoxContainer):
+		return
+	var rows: Array = []
+	for c in list.get_children():
+		if c is Button and (c as Button).visible and not c.is_queued_for_deletion():
+			rows.append(c)
+	if pw.has_method("_room_for_rows"):
+		var gap := (list as VBoxContainer).get_theme_constant("separation")
+		var h := floorf((float(pw.call("_room_for_rows")) - gap * (rows.size() - 1)) / maxi(rows.size(), 1))
+		h = clampf(h, 28.0, 46.0)
+		for c in rows:
+			if not is_equal_approx((c as Control).custom_minimum_size.y, h):
+				(c as Control).custom_minimum_size.y = h
+	for i in rows.size():
+		var c := rows[i] as Control
+		c.focus_neighbor_top = c.get_path_to(rows[maxi(i - 1, 0)])
+		c.focus_neighbor_bottom = c.get_path_to(rows[mini(i + 1, rows.size() - 1)])
+		c.focus_previous = c.get_path_to(rows[posmod(i - 1, rows.size())])
+		c.focus_next = c.get_path_to(rows[(i + 1) % rows.size()])
 
 
 func _tile_ok(t: Control, pw: Control) -> bool:
@@ -3338,7 +3665,7 @@ func _inject_pause_tiles(pw: Control) -> void:
 			t.queue_free()
 	var ref := pw.find_child("ResumeButton", true, false) as Control
 	var grid: Node = ref.get_parent() if ref != null else null
-	var ok := ref != null and grid is GridContainer
+	var ok := ref != null and (grid is GridContainer or grid is VBoxContainer)
 	_pause_ref = ref if ok else null
 	_pause_tile = _new_pause_tile(pw, ref, grid, ok, "Replays", &"clip", "ReplaysButton",
 		"Saved replays (Replay mod)", _open_browser, 0)
@@ -3375,6 +3702,12 @@ func _new_pause_tile(pw: Control, ref: Control, grid: Node, ok: bool, caption: S
 			tile.text = caption
 		tile.custom_minimum_size = ref.custom_minimum_size
 		grid.add_child(tile)
+		if grid is VBoxContainer:
+			# 0.15+: a list. After Save Game, and the row under the mouse takes the focus.
+			var after := pw.find_child("SaveButton", true, false)
+			if after != null and after.get_parent() == grid:
+				grid.move_child(tile, after.get_index() + 1 + slot)
+			tile.mouse_entered.connect(tile.grab_focus)
 	else:
 		# Menu layout not recognised: plain buttons in the menu's corner (the window root
 		# is hidden while the menu is closed, so they only show with the menu).
